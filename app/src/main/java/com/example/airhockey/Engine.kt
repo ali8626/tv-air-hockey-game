@@ -66,7 +66,7 @@ class Engine(
     private var serveSide = 0
     private var endIn = -1f
     private var aiTimer = 0f
-    private var aiTargetX = W * 0.82f
+    private var aiTargetX = W - 120f
     private var aiTargetY = H / 2
 
     fun begin() {
@@ -91,9 +91,18 @@ class Engine(
         }
         if (goalFlash > 0f) goalFlash -= dt
 
-        if (mode == Mode.VS_AI) updateAi(dt)
-        movePaddle(0, dt)
-        movePaddle(1, dt)
+        // تثبيت المضربين في مكانهما لحظة الاحتفال بالهدف أو بعد انتهاء المباراة
+        val canMovePaddles = started && !over && goalFlash <= 0f
+        if (canMovePaddles) {
+            if (mode == Mode.VS_AI) updateAi(dt)
+            movePaddle(0, dt)
+            movePaddle(1, dt)
+        } else {
+            paddles[0].vx = 0f
+            paddles[0].vy = 0f
+            paddles[1].vx = 0f
+            paddles[1].vy = 0f
+        }
 
         if (!started || over) return
 
@@ -121,7 +130,25 @@ class Engine(
         }
     }
 
+    /** إرجاع اللاعبين إلى موقع البداية الأصلي. */
+    private fun resetPaddles() {
+        paddles[0].x = 120f
+        paddles[0].y = H / 2
+        paddles[0].vx = 0f
+        paddles[0].vy = 0f
+
+        paddles[1].x = W - 120f
+        paddles[1].y = H / 2
+        paddles[1].vx = 0f
+        paddles[1].vy = 0f
+
+        aiTargetX = W - 120f
+        aiTargetY = H / 2
+        aiTimer = 0f
+    }
+
     private fun resetPuck(conceding: Int) {
+        resetPaddles()
         puck.x = W / 2
         puck.y = H / 2
         puck.vx = 0f
@@ -179,7 +206,7 @@ class Engine(
             p.vx = abs(p.vx) * BOUNCE
             sounds.add(Sfx.WALL)
         }
-        // هدف على الجانب الأيسر: القرص عبر خط المرمى داخل الفتحة
+        // هدف على الجانب الأيسر
         if (p.x < 0f) {
             goal(1)
             return true
@@ -235,13 +262,14 @@ class Engine(
             finish(scorer)
             return
         }
-        resetPuck(1 - scorer)   // المستقبِل للهدف يبدأ الإرسال
+        resetPuck(1 - scorer)   // المستقبِل للهدف يبدأ الإرسال ويعود اللاعبان لمكانهما
     }
 
     private fun finish(w: Int) {
         over = true
         winner = w
         endIn = END_SOUND_DELAY
+        resetPaddles()
         puck.x = W / 2
         puck.y = H / 2
         puck.vx = 0f
@@ -261,21 +289,24 @@ class Engine(
     }
 
     private fun updateAi(dt: Float) {
-        aiTimer -= dt
-        if (aiTimer <= 0f) {
-            aiTimer = ai.reaction
-            val err = (Random.nextFloat() * 2f - 1f) * ai.error
-            if (puck.vx > 0f) {
-                // القرص قادم نحونا: نتوقع مساره ونقف أمام المرمى
-                aiTargetX = W * 0.82f
-                aiTargetY = predictY(aiTargetX) + err
-            } else if (puck.x > W * 0.5f) {
-                // القرص في نصفنا ومتجه بعيداً: نهاجم
-                aiTargetX = min(W - PADDLE_R, puck.x + 25f)
-                aiTargetY = puck.y + err
-            } else {
-                aiTargetX = W * 0.78f
-                aiTargetY = H / 2
+        if (serveTimer > 0f) {
+            aiTargetX = W - 120f
+            aiTargetY = H / 2
+        } else {
+            aiTimer -= dt
+            if (aiTimer <= 0f) {
+                aiTimer = ai.reaction
+                val err = (Random.nextFloat() * 2f - 1f) * ai.error
+                if (puck.vx > 0f) {
+                    aiTargetX = W * 0.82f
+                    aiTargetY = predictY(aiTargetX) + err
+                } else if (puck.x > W * 0.5f) {
+                    aiTargetX = min(W - PADDLE_R, puck.x + 25f)
+                    aiTargetY = puck.y + err
+                } else {
+                    aiTargetX = W * 0.78f
+                    aiTargetY = H / 2
+                }
             }
         }
         val q = paddles[1]
