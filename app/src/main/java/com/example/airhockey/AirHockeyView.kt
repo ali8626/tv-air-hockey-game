@@ -1,594 +1,592 @@
 package com.example.airhockey
 
 import android.content.Context
-import android.graphics.*
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.ToneGenerator
 import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import kotlin.math.*
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.random.Random
 
 enum class Screen { INTRO, MENU, SETTINGS, GAME, PAUSE }
 
-class AirHockeyView(context: Context, private val onExit: () -> Unit) :
-    SurfaceView(context), SurfaceHolder.Callback {
+private const val LW = 1920f
+private const val LH = 1080f
+private const val INTRO_TIME = 4.5f
+private const val TITLE_AT = 2.5f
+private const val SKIP_AFTER = 0.5f
+private const val DEAD = 0.15f
+private const val NAV = 0.6f
+private val GOLD = Color.rgb(255, 213, 79)
 
-    companion object {
-        // مساحة رسم منطقية بدقة 1080p تُكبّر وتُصغّر لتناسب أي شاشة
-        private const val VW = 1920f
-        private const val VH = 1080f
-        private const val INTRO_TIME = 4.5f
+private fun wrap(v: Int, n: Int) = ((v % n) + n) % n
 
-        private val DIR_KEYS = setOf(
-            KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
-            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN
-        )
-        private val CONFIRM_KEYS = setOf(
-            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_BUTTON_A
-        )
-        private val PAUSE_KEYS = setOf(KeyEvent.KEYCODE_BUTTON_START, KeyEvent.KEYCODE_MENU)
+/** تحويل إحداثيات اللوح المنطقية إلى إحداثيات الشاشة. */
+private class Layout(val left: Float, val top: Float, val s: Float, val vertical: Boolean) {
+    fun px(x: Float, y: Float): Float = if (vertical) left + y * s else left + x * s
+    fun py(x: Float, y: Float): Float = if (vertical) top + x * s else top + y * s
+    fun rect(x0: Float, y0: Float, x1: Float, y1: Float): RectF {
+        val ax = px(x0, y0)
+        val bx = px(x1, y1)
+        val ay = py(x0, y0)
+        val cy = py(x1, y1)
+        return RectF(min(ax, bx), min(ay, cy), max(ax, bx), max(ay, cy))
     }
+}
+
+class AirHockeyView(context: Context, private val onExit: () -> Unit) :
+    SurfaceView(context), SurfaceHolder.Callback, Runnable {
 
     private val lock = Any()
-    private val engine = Engine()
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val sfx = SoundBank()
+
     private var screen = Screen.INTRO
-
-    // ----- المدخلات -----
-    private val keyDown = Array(2) { HashSet<Int>() }
-    private val stick = Array(2) { FloatArray(2) }
-    private val latch = BooleanArray(4)
-    private var secondPadSeen = false
-
-    // ----- المقدمة -----
     private var introT = 0f
-    private val introPuck = Body(0.06f, 0.55f, 0f).apply { vx = 1.1f; vy = -0.45f }
-    private val trail = ArrayList<FloatArray>()
+    private var matchMode = Mode.VS_AI
+    private var engine = Engine(Mode.VS_AI, AI_LEVELS[1], 7, 300f)
+    private var secondConnected = false
 
-    // ----- الاتجاه العمودي للوح -----
-    private val rotation = Matrix().apply {
-        setValues(floatArrayOf(0f, 1f, 0f, -1f, 0f, Engine.W, 0f, 0f, 1f))
-    }
+    private val keyVec = Array(2) { FloatArray(2) }
+    private val stickVec = Array(2) { FloatArray(2) }
+    private val heldKeys = Array(2) { HashSet<Int>() }
+    private val latchX = IntArray(2)
+    private val latchY = IntArray(2)
 
-    // ----- أجسام المعاينة في الإعدادات -----
-    private val previewPuck = Body(Engine.W / 2, Engine.H / 2, 22f)
-    private val previewP1 = Body(Engine.W * 0.2f, Engine.H / 2, 45f)
-    private val previewP2 = Body(Engine.W * 0.8f, Engine.H / 2, 45f)
-
-    // ----- القوائم -----
-    private val mainMenu = Menu(listOf(
-        MenuItem({ "اللعب ضد الذكاء الاصطناعي" }, { startGame(Mode.VS_AI) }),
-        MenuItem({ "اللعب مع الأصدقاء" }, { startGame(Mode.VS_FRIEND) }),
-        MenuItem({ "الإعدادات" }, { openScreen(Screen.SETTINGS) }),
-        MenuItem({ "خروج" }, { onExit() })
-    ))
-
-    private val settingsMenu = Menu(listOf(
-        option("لون اللوح", { Themes.tables[Settings.tableIndex].name }) {
-            Settings.tableIndex = cyc(Settings.tableIndex, Themes.tables.size, it)
-        },
-        option("لون القرص", { Themes.pucks[Settings.puckIndex].name }) {
-            Settings.puckIndex = cyc(Settings.puckIndex, Themes.pucks.size, it)
-        },
-        option("لون المضرب الأول", { Themes.paddles[Settings.paddle1Index].name }) {
-            Settings.paddle1Index = cyc(Settings.paddle1Index, Themes.paddles.size, it)
-        },
-        option("لون المضرب الثاني", { Themes.paddles[Settings.paddle2Index].name }) {
-            Settings.paddle2Index = cyc(Settings.paddle2Index, Themes.paddles.size, it)
-        },
-        option("صعوبة الذكاء", { Themes.aiNames[Settings.aiLevel] }) {
-            Settings.aiLevel = cyc(Settings.aiLevel, Themes.aiNames.size, it)
-        },
-        option("اتجاه اللوح", { if (Settings.vertical) "عمودي" else "أفقي" }) {
-            Settings.vertical = !Settings.vertical
-        },
-        option("الأهداف للفوز", { Settings.winScore.toString() }) {
-            val idx = Themes.winOptions.indexOf(Settings.winScore)
-            Settings.winScore = Themes.winOptions[cyc(idx, Themes.winOptions.size, it)]
-        },
-        MenuItem({ "رجوع" }, { openScreen(Screen.MENU) })
-    ))
-
-    private val pauseMenu = Menu(listOf(
-        MenuItem({ "متابعة اللعب" }, { screen = Screen.GAME }),
-        MenuItem({ "إعادة المباراة" }, { startGame(engine.mode) }),
-        MenuItem({ "القائمة الرئيسية" }, { openScreen(Screen.MENU) })
-    ))
-
-    // ----- الصوت -----
-    private val tone: ToneGenerator? = try {
-        ToneGenerator(AudioManager.STREAM_MUSIC, 70)
-    } catch (e: Exception) {
-        null
-    }
-
-    // ----- الألوان والخطوط -----
-    private val bgPaint = Paint().apply {
-        shader = LinearGradient(
-            0f, 0f, 0f, VH,
-            Color.parseColor("#0A1A2F"), Color.parseColor("#02060C"),
-            Shader.TileMode.CLAMP
+    private val mainMenu = Menu(
+        listOf(
+            MenuItem({ "اللعب ضد الذكاء الاصطناعي" }, { startMatch(Mode.VS_AI) }),
+            MenuItem({ "اللعب مع الأصدقاء" }, { startMatch(Mode.VS_FRIEND) }),
+            MenuItem({ "الإعدادات" }, { screen = Screen.SETTINGS }),
+            MenuItem({ "خروج" }, { onExit() })
         )
-    }
-    private val tablePaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val borderPaint = strokePaint(8f, Color.WHITE)
-    private val linePaint = strokePaint(4f, Color.argb(160, 255, 255, 255))
-    private val goalPaint = strokePaint(14f, Color.parseColor("#FFD54F"))
-    private val flashPaint = fillPaint(Color.parseColor("#FFD54F"))
-    private val puckPaint = fillPaint(Color.BLACK)
-    private val rimPaint = strokePaint(4f, Color.WHITE)
-    private val shadowPaint = fillPaint(Color.argb(90, 0, 0, 0))
-    private val p1Paint = fillPaint(Color.WHITE)
-    private val p2Paint = fillPaint(Color.WHITE)
-    private val capPaint = fillPaint(Color.argb(120, 255, 255, 255))
-    private val trailPaint = fillPaint(Color.WHITE)
-    private val overlayPaint = fillPaint(Color.argb(170, 0, 0, 0))
-    private val titlePaint = textPaint(150f)
-    private val subPaint = textPaint(46f, false)
-    private val headerPaint = textPaint(90f)
-    private val scorePaint = textPaint(110f)
-    private val countPaint = textPaint(220f)
-    private val bigPaint = textPaint(110f)
-    private val smallPaint = textPaint(48f, false)
-    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 255, 255, 255)
-        textSize = 40f
-    }
-    private val tableRect = RectF(0f, 0f, Engine.W, Engine.H)
+    )
 
-    // ----- حلقة اللعب -----
+    private val settingsMenu = Menu(
+        listOf(
+            opt("لون اللوح", { Themes.tables[Settings.table].name }) { d ->
+                Settings.table = wrap(Settings.table + d, Themes.tables.size)
+                Settings.save()
+            },
+            opt("لون القرص", { Themes.pucks[Settings.puck].name }) { d ->
+                Settings.puck = wrap(Settings.puck + d, Themes.pucks.size)
+                Settings.save()
+            },
+            opt("لون المضرب الأول", { Themes.paddles[Settings.paddle1].name }) { d ->
+                Settings.paddle1 = wrap(Settings.paddle1 + d, Themes.paddles.size)
+                Settings.save()
+            },
+            opt("لون المضرب الثاني", { Themes.paddles[Settings.paddle2].name }) { d ->
+                Settings.paddle2 = wrap(Settings.paddle2 + d, Themes.paddles.size)
+                Settings.save()
+            },
+            opt("صعوبة الذكاء", { Themes.aiNames[Settings.ai] }) { d ->
+                Settings.ai = wrap(Settings.ai + d, Themes.aiNames.size)
+                Settings.save()
+            },
+            opt("اتجاه اللوح", { if (Settings.vertical) "عمودي" else "أفقي" }) { _ ->
+                Settings.vertical = !Settings.vertical
+                Settings.save()
+            },
+            opt("الأهداف للفوز", { "${Themes.winOptions[Settings.winIdx]}" }) { d ->
+                Settings.winIdx = wrap(Settings.winIdx + d, Themes.winOptions.size)
+                Settings.save()
+            },
+            opt("مدة المباراة", { Themes.matchLabels[Settings.timeIdx] }) { d ->
+                Settings.timeIdx = wrap(Settings.timeIdx + d, Themes.matchMinutes.size)
+                Settings.save()
+            },
+            MenuItem({ "رجوع" }, { screen = Screen.MENU })
+        )
+    )
+
+    private val pauseMenu = Menu(
+        listOf(
+            MenuItem({ "متابعة اللعب" }, { screen = Screen.GAME }),
+            MenuItem({ "إعادة المباراة" }, { startMatch(matchMode) }),
+            MenuItem({ "القائمة الرئيسية" }, { screen = Screen.MENU })
+        )
+    )
+
     @Volatile private var running = false
-    private var loopThread: Thread? = null
+    private var thread: Thread? = null
 
     init {
         holder.addCallback(this)
-        engine.onEvent = { sound(it) }
-        titlePaint.setShadowLayer(30f, 0f, 0f, Color.parseColor("#40C4FF"))
     }
 
-    // ---------- أدوات إنشاء ----------
-
-    private fun fillPaint(c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = c }
-
-    private fun strokePaint(w: Float, c: Int) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        strokeWidth = w
-        color = c
-    }
-
-    private fun textPaint(size: Float, bold: Boolean = true) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE
-        textSize = size
-        textAlign = Paint.Align.CENTER
-        if (bold) typeface = Typeface.DEFAULT_BOLD
-    }
-
-    private fun option(name: String, value: () -> String, change: (Int) -> Unit) =
-        MenuItem({ "$name:   ‹ ${value()} ›" }, { change(1) }, change)
-
-    private fun cyc(v: Int, n: Int, d: Int) = ((v + d) % n + n) % n
+    private fun opt(label: String, value: () -> String, change: (Int) -> Unit): MenuItem =
+        MenuItem({ "$label:   ‹ ${value()} ›" }, { change(1) }, change)
 
     // ---------- دورة الحياة ----------
 
-    fun resume() {
-        if (running) return
+    override fun surfaceCreated(holder: SurfaceHolder) {
         running = true
-        loopThread = Thread {
-            var last = System.nanoTime()
-            while (running) {
-                val now = System.nanoTime()
-                val dt = ((now - last) / 1_000_000_000f).coerceIn(0.001f, 0.033f)
-                last = now
-                tick(dt)
-                draw()
-                try {
-                    Thread.sleep(8)
-                } catch (e: InterruptedException) {
-                    break
-                }
-            }
-        }.also { it.start() }
+        thread = Thread(this).also { it.start() }
     }
 
-    fun pause() {
-        synchronized(lock) {
-            if (screen == Screen.GAME) openScreen(Screen.PAUSE)
-        }
-        running = false
-        try {
-            loopThread?.join()
-        } catch (e: InterruptedException) {
-        }
-        loopThread = null
-    }
-
-    fun release() {
-        tone?.release()
-    }
-
-    override fun surfaceCreated(holder: SurfaceHolder) {}
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
-    override fun surfaceDestroyed(holder: SurfaceHolder) {}
 
-    // ---------- المدخلات ----------
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        running = false
+        thread?.join()
+        thread = null
+        sfx.release()
+    }
 
-    fun onKey(keyCode: Int, down: Boolean, player: Int): Boolean =
-        synchronized(lock) { handleKey(keyCode, down, player) }
+    override fun run() {
+        var last = System.nanoTime()
+        while (running) {
+            val now = System.nanoTime()
+            val dt = min(0.05f, (now - last) / 1_000_000_000f)
+            last = now
+            synchronized(lock) { update(dt) }
+            draw()
+            val spent = (System.nanoTime() - now) / 1_000_000
+            if (spent < 16) Thread.sleep(16 - spent)
+        }
+    }
+
+    // ---------- المدخلات (تُستدعى من MainActivity) ----------
+
+    fun onKey(keyCode: Int, down: Boolean, player: Int) {
+        synchronized(lock) {
+            val p = player.coerceIn(0, 1)
+            if (p == 1) secondConnected = true
+            if (isDir(keyCode)) {
+                if (down) heldKeys[p].add(keyCode) else heldKeys[p].remove(keyCode)
+                val h = heldKeys[p]
+                keyVec[p][0] = ((if (h.contains(KeyEvent.KEYCODE_DPAD_RIGHT)) 1 else 0) -
+                        (if (h.contains(KeyEvent.KEYCODE_DPAD_LEFT)) 1 else 0)).toFloat()
+                keyVec[p][1] = ((if (h.contains(KeyEvent.KEYCODE_DPAD_DOWN)) 1 else 0) -
+                        (if (h.contains(KeyEvent.KEYCODE_DPAD_UP)) 1 else 0)).toFloat()
+            }
+            if (down) handleDown(keyCode)
+        }
+    }
 
     fun setStick(player: Int, x: Float, y: Float) {
         synchronized(lock) {
-            if (player == 1) secondPadSeen = true
-            stick[player][0] = deadzone(x)
-            stick[player][1] = deadzone(y)
+            val p = player.coerceIn(0, 1)
+            if (p == 1) secondConnected = true
+            stickVec[p][0] = if (abs(x) < DEAD) 0f else x
+            stickVec[p][1] = if (abs(y) < DEAD) 0f else y
 
-            if (screen == Screen.GAME || screen == Screen.INTRO) return
+            val vy = when {
+                y < -NAV -> -1
+                y > NAV -> 1
+                else -> 0
+            }
+            if (vy != 0 && vy != latchY[p]) {
+                handleDown(if (vy < 0) KeyEvent.KEYCODE_DPAD_UP else KeyEvent.KEYCODE_DPAD_DOWN)
+            }
+            latchY[p] = vy
 
-            // التنقل في القوائم بالعصا مع منع التكرار السريع
-            val up = y < -0.6f
-            val down = y > 0.6f
-            val left = x < -0.6f
-            val right = x > 0.6f
-            if (up && !latch[0]) menuMove(-1)
-            if (down && !latch[1]) menuMove(1)
-            if (left && !latch[2]) menuChange(-1)
-            if (right && !latch[3]) menuChange(1)
-            latch[0] = up; latch[1] = down; latch[2] = left; latch[3] = right
+            val vx = when {
+                x < -NAV -> -1
+                x > NAV -> 1
+                else -> 0
+            }
+            if (vx != 0 && vx != latchX[p]) {
+                handleDown(if (vx < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT)
+            }
+            latchX[p] = vx
         }
     }
 
-    private fun deadzone(v: Float) = if (abs(v) < 0.15f) 0f else v
+    private fun isDir(k: Int) = k in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT
+    private fun isBack(k: Int) = k == KeyEvent.KEYCODE_BACK || k == KeyEvent.KEYCODE_BUTTON_B
+    private fun isOk(k: Int) =
+        k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_BUTTON_A
 
-    private fun handleKey(keyCode: Int, down: Boolean, player: Int): Boolean {
-        val isDir = keyCode in DIR_KEYS
-        val isBack = keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_BUTTON_B
-        val isConfirm = keyCode in CONFIRM_KEYS
-        val isPause = keyCode in PAUSE_KEYS
-
-        if (isDir) {
-            if (down) keyDown[player].add(keyCode) else keyDown[player].remove(keyCode)
-        }
-        if (down && player == 1) secondPadSeen = true
-
-        // من القائمة الرئيسية يخرج زر الرجوع من التطبيق
-        if (keyCode == KeyEvent.KEYCODE_BACK && screen == Screen.MENU) return false
-
-        // نستهلك حدث الرفع للأزرار التي نتعامل معها
-        if (!down) return isDir || isBack || isConfirm || isPause
-
-        return when (screen) {
-            Screen.INTRO -> {
-                if (introT > 0.5f) openScreen(Screen.MENU)
-                true
-            }
-            Screen.GAME -> when {
-                isBack || isPause -> { openScreen(Screen.PAUSE); true }
-                isConfirm -> { if (engine.winner != 0) startGame(engine.mode); true }
-                else -> isDir
-            }
-            else -> menuKey(keyCode, isConfirm, isBack || isPause)
-        }
-    }
-
-    private fun menuKey(keyCode: Int, isConfirm: Boolean, isBack: Boolean): Boolean {
-        when (keyCode) {
-            KeyEvent.KEYCODE_DPAD_UP -> menuMove(-1)
-            KeyEvent.KEYCODE_DPAD_DOWN -> menuMove(1)
-            KeyEvent.KEYCODE_DPAD_LEFT -> menuChange(-1)
-            KeyEvent.KEYCODE_DPAD_RIGHT -> menuChange(1)
-            else -> {
-                if (isConfirm) menuActivate()
-                else if (isBack) handleBack()
-                else return false
-            }
-        }
-        return true
-    }
-
-    private fun handleBack() {
+    private fun handleDown(k: Int) {
         when (screen) {
-            Screen.GAME -> openScreen(Screen.PAUSE)
-            Screen.PAUSE -> screen = Screen.GAME
-            Screen.SETTINGS -> openScreen(Screen.MENU)
-            else -> {}
+            Screen.INTRO -> {
+                if (introT >= SKIP_AFTER) screen = Screen.MENU
+            }
+            Screen.MENU -> menuKey(mainMenu, k)
+            Screen.SETTINGS -> {
+                if (isBack(k)) screen = Screen.MENU else menuKey(settingsMenu, k)
+            }
+            Screen.PAUSE -> {
+                if (isBack(k)) screen = Screen.GAME else menuKey(pauseMenu, k)
+            }
+            Screen.GAME -> gameKey(k)
         }
     }
 
-    private fun currentMenu(): Menu? = when (screen) {
-        Screen.MENU -> mainMenu
-        Screen.SETTINGS -> settingsMenu
-        Screen.PAUSE -> pauseMenu
-        else -> null
+    private fun menuKey(m: Menu, k: Int) {
+        when (k) {
+            KeyEvent.KEYCODE_DPAD_UP -> m.move(-1)
+            KeyEvent.KEYCODE_DPAD_DOWN -> m.move(1)
+            KeyEvent.KEYCODE_DPAD_LEFT -> m.change(-1)
+            KeyEvent.KEYCODE_DPAD_RIGHT -> m.change(1)
+            else -> if (isOk(k)) m.activate()
+        }
     }
 
-    private fun menuMove(d: Int) {
-        currentMenu()?.move(d)
-        sound("click")
+    private fun gameKey(k: Int) {
+        if (engine.over) {
+            if (isOk(k)) {
+                startMatch(matchMode)
+            } else if (isBack(k)) {
+                screen = Screen.MENU
+            }
+            return
+        }
+        if (isBack(k) || k == KeyEvent.KEYCODE_BUTTON_START || k == KeyEvent.KEYCODE_MENU) {
+            pauseMenu.sel = 0
+            screen = Screen.PAUSE
+        }
     }
 
-    private fun menuChange(d: Int) {
-        currentMenu()?.change(d)
-    }
-
-    private fun menuActivate() {
-        currentMenu()?.activate()
-    }
-
-    private fun openScreen(next: Screen) {
-        screen = next
-        currentMenu()?.selected = 0
-    }
-
-    private fun startGame(mode: Mode) {
-        engine.aiLevel = Settings.aiLevel
-        engine.winScore = Settings.winScore
-        engine.start(mode)
+    private fun startMatch(mode: Mode) {
+        matchMode = mode
+        engine = Engine(
+            mode,
+            AI_LEVELS[Settings.ai],
+            Themes.winOptions[Settings.winIdx],
+            Themes.matchMinutes[Settings.timeIdx] * 60f
+        )
         screen = Screen.GAME
     }
 
-    // ---------- الصوت ----------
+    // ---------- المنطق (يعمل داخل lock) ----------
 
-    private fun sound(kind: String) {
-        val t = tone ?: return
-        when (kind) {
-            "hit" -> t.startTone(ToneGenerator.TONE_PROP_BEEP, 60)
-            "goal" -> t.startTone(ToneGenerator.TONE_PROP_ACK, 350)
-            "win" -> t.startTone(ToneGenerator.TONE_PROP_PROMPT, 800)
-            "click" -> t.startTone(ToneGenerator.TONE_PROP_BEEP2, 40)
-        }
-    }
-
-    // ---------- التحديث ----------
-
-    private fun tick(dt: Float) {
-        synchronized(lock) {
-            when (screen) {
-                Screen.INTRO -> updateIntro(dt)
-                Screen.GAME -> {
-                    updateDirections()
-                    engine.update(dt)
+    private fun update(dt: Float) {
+        when (screen) {
+            Screen.INTRO -> {
+                introT += dt
+                if (introT >= INTRO_TIME) screen = Screen.MENU
+            }
+            Screen.GAME -> {
+                val e = engine
+                if (!e.started && (matchMode == Mode.VS_AI || secondConnected)) e.begin()
+                val vertical = Settings.vertical
+                for (i in 0..1) {
+                    if (i == 1 && matchMode == Mode.VS_AI) continue
+                    val sx = (keyVec[i][0] + stickVec[i][0]).coerceIn(-1f, 1f)
+                    val sy = (keyVec[i][1] + stickVec[i][1]).coerceIn(-1f, 1f)
+                    // في الوضع العمودي: الشاشة يمين/يسار تقابل محور y للوح، وأعلى/أسفل تقابل محور x
+                    if (vertical) e.setInput(i, sy, sx) else e.setInput(i, sx, sy)
                 }
-                else -> {}
+                e.update(dt)
+                for (s in e.sounds) sfx.play(s)
+                e.sounds.clear()
             }
-        }
-    }
-
-    private fun updateIntro(dt: Float) {
-        introT += dt
-        val p = introPuck
-        p.x += p.vx * dt
-        p.y += p.vy * dt
-
-        val damp = exp(-0.35f * dt)
-        p.vx *= damp
-        p.vy *= damp
-
-        if (p.x < 0.05f || p.x > 0.95f) {
-            p.x = p.x.coerceIn(0.05f, 0.95f)
-            p.vx = -p.vx * 0.9f
-        }
-        if (p.y < 0.1f || p.y > 0.9f) {
-            p.y = p.y.coerceIn(0.1f, 0.9f)
-            p.vy = -p.vy * 0.9f
-        }
-
-        trail.add(floatArrayOf(p.x, p.y))
-        if (trail.size > 18) trail.removeAt(0)
-
-        if (introT >= INTRO_TIME) openScreen(Screen.MENU)
-    }
-
-    /** تحويل اتجاه الإدخال إلى اتجاه منطقة اللعب (مع مراعاة الوضع العمودي) */
-    private fun updateDirections() {
-        val vertical = Settings.vertical
-        for (i in 0..1) {
-            var sx = stick[i][0]
-            var sy = stick[i][1]
-            if (KeyEvent.KEYCODE_DPAD_LEFT in keyDown[i]) sx -= 1f
-            if (KeyEvent.KEYCODE_DPAD_RIGHT in keyDown[i]) sx += 1f
-            if (KeyEvent.KEYCODE_DPAD_UP in keyDown[i]) sy -= 1f
-            if (KeyEvent.KEYCODE_DPAD_DOWN in keyDown[i]) sy += 1f
-            sx = sx.coerceIn(-1f, 1f)
-            sy = sy.coerceIn(-1f, 1f)
-
-            if (vertical) {
-                engine.dir[i][0] = -sy
-                engine.dir[i][1] = sx
-            } else {
-                engine.dir[i][0] = sx
-                engine.dir[i][1] = sy
-            }
+            else -> {}
         }
     }
 
     // ---------- الرسم ----------
 
     private fun draw() {
-        if (width == 0 || height == 0 || !holder.surface.isValid) return
         val c = holder.lockCanvas() ?: return
         try {
-            c.drawColor(Color.BLACK)
-            val s = min(width / VW, height / VH)
-            c.save()
-            c.translate((width - VW * s) / 2f, (height - VH * s) / 2f)
-            c.scale(s, s)
-            synchronized(lock) {
-                c.drawRect(0f, 0f, VW, VH, bgPaint)
-                drawScreen(c)
-            }
-            c.restore()
+            synchronized(lock) { render(c) }
         } finally {
             holder.unlockCanvasAndPost(c)
         }
     }
 
-    private fun drawScreen(c: Canvas) {
+    private fun render(c: Canvas) {
+        c.drawColor(Color.BLACK)
+        val k = min(c.width / LW, c.height / LH)
+        c.save()
+        c.translate((c.width - LW * k) / 2f, (c.height - LH * k) / 2f)
+        c.scale(k, k)
         when (screen) {
             Screen.INTRO -> drawIntro(c)
             Screen.MENU -> {
-                drawTitle(c, 260f)
-                mainMenu.draw(c, VW / 2, 470f, 130f)
+                drawBackground(c)
+                text(c, "AIR HOCKEY", LW / 2, 300f, 120f, Color.WHITE)
+                mainMenu.draw(c, LW / 2, 470f, 100f)
             }
             Screen.SETTINGS -> {
-                c.drawText("الإعدادات", VW / 2, 150f, headerPaint)
-                settingsMenu.draw(c, 680f, 240f, 100f)
+                drawBackground(c)
+                text(c, "الإعدادات", LW / 2, 170f, 90f, Color.WHITE)
+                settingsMenu.draw(c, 600f, 260f, 84f)
                 drawPreview(c)
             }
             Screen.GAME -> drawGame(c)
             Screen.PAUSE -> {
                 drawGame(c)
-                c.drawRect(0f, 0f, VW, VH, overlayPaint)
-                c.drawText("متوقف مؤقتاً", VW / 2, 330f, headerPaint)
-                pauseMenu.draw(c, VW / 2, 470f, 130f)
+                dim(c, 170)
+                text(c, "متوقفة مؤقتاً", LW / 2, 360f, 96f, Color.WHITE)
+                pauseMenu.draw(c, LW / 2, 470f, 100f)
             }
         }
-    }
-
-    private fun drawTitle(c: Canvas, y: Float) {
-        titlePaint.alpha = 255
-        c.drawText("AIR HOCKEY", VW / 2, y, titlePaint)
-        c.drawText("Google TV Edition", VW / 2, y + 70f, subPaint)
-    }
-
-    private fun drawIntro(c: Canvas) {
-        puckPaint.color = Themes.pucks[Settings.puckIndex].color
-        applyRim()
-
-        trail.forEachIndexed { i, pos ->
-            val a = (i + 1f) / trail.size
-            trailPaint.alpha = (a * 80).toInt()
-            c.drawCircle(pos[0] * VW, pos[1] * VH, 36f * a, trailPaint)
-        }
-
-        val x = introPuck.x * VW
-        val y = introPuck.y * VH
-        c.drawCircle(x + 6f, y + 10f, 36f, shadowPaint)
-        c.drawCircle(x, y, 36f, puckPaint)
-        c.drawCircle(x, y, 36f, rimPaint)
-
-        val fade = ((introT - 2.5f) / 1.2f).coerceIn(0f, 1f)
-        if (fade > 0f) {
-            titlePaint.alpha = (fade * 255).toInt()
-            c.drawText("AIR HOCKEY", VW / 2, 300f, titlePaint)
-            titlePaint.alpha = 255
-        }
-        if (introT > 0.5f) {
-            c.drawText("اضغط أي زر للتخطي", VW / 2, VH - 80f, smallPaint)
-        }
-    }
-
-    /** معاينة حية للوح والقرص والمضاربين في الإعدادات */
-    private fun drawPreview(c: Canvas) {
-        val vertical = Settings.vertical
-        boardTransform(c, 1420f, 540f, 0.6f, vertical) {
-            drawTable(c, Themes.tables[Settings.tableIndex].color, 0f, false)
-            drawBodies(c, previewPuck, previewP1, previewP2)
-        }
-        c.drawText("معاينة", 1420f, 960f, smallPaint)
-    }
-
-    private fun drawGame(c: Canvas) {
-        val vertical = Settings.vertical
-        boardTransform(c, VW / 2, VH / 2, boardScale(vertical), vertical) {
-            drawTable(c, Themes.tables[Settings.tableIndex].color, engine.goalFlash, engine.goalRight)
-            drawBodies(c, engine.puck, engine.p1, engine.p2)
-        }
-        drawHud(c)
-    }
-
-    /** يحسب مقياس اللوح ليملأ الشاشة مع ترك مساحة للنقاط */
-    private fun boardScale(vertical: Boolean): Float {
-        val tw = if (vertical) Engine.H else Engine.W
-        val th = if (vertical) Engine.W else Engine.H
-        return min(VW * 0.92f / tw, VH * 0.80f / th)
-    }
-
-    /**
-     * يرسم داخل تحويل اللوح. في الوضع العمودي تُدار الإحداثيات 90 درجة
-     * بحيث يكون مرمى اللاعب الأول في أسفل الشاشة.
-     */
-    private fun boardTransform(c: Canvas, cx: Float, cy: Float, s: Float, vertical: Boolean, block: () -> Unit) {
-        val tw = if (vertical) Engine.H else Engine.W
-        val th = if (vertical) Engine.W else Engine.H
-        c.save()
-        c.translate(cx - tw * s / 2f, cy - th * s / 2f)
-        c.scale(s, s)
-        if (vertical) c.concat(rotation)
-        block()
         c.restore()
     }
 
-    private fun drawTable(c: Canvas, color: Int, flash: Float, flashRight: Boolean) {
-        tablePaint.color = color
-        c.drawRoundRect(tableRect, 30f, 30f, tablePaint)
-        c.drawRoundRect(tableRect, 30f, 30f, borderPaint)
-        c.drawLine(Engine.W / 2, 0f, Engine.W / 2, Engine.H, linePaint)
-        c.drawCircle(Engine.W / 2, Engine.H / 2, 80f, linePaint)
-        c.drawLine(0f, Engine.GOAL_TOP, 0f, Engine.GOAL_BOTTOM, goalPaint)
-        c.drawLine(Engine.W, Engine.GOAL_TOP, Engine.W, Engine.GOAL_BOTTOM, goalPaint)
+    private fun drawBackground(c: Canvas) {
+        c.drawColor(Color.rgb(10, 14, 26))
+    }
 
-        if (flash > 0f) {
-            flashPaint.alpha = (flash / 0.8f * 200f).toInt().coerceIn(0, 255)
-            val x = if (flashRight) Engine.W else 0f
-            c.drawRect(x - 18f, Engine.GOAL_TOP, x + 18f, Engine.GOAL_BOTTOM, flashPaint)
+    private fun dim(c: Canvas, alpha: Int) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(alpha, 0, 0, 0)
+        c.drawRect(0f, 0f, LW, LH, paint)
+    }
+
+    private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean = true) {
+        paint.style = Paint.Style.FILL
+        paint.color = color
+        paint.textSize = size
+        paint.textAlign = Paint.Align.CENTER
+        paint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        c.drawText(s, x, y, paint)
+    }
+
+    private fun drawIntro(c: Canvas) {
+        drawBackground(c)
+        val p = (introT / 2.2f).coerceIn(0f, 1f)
+        val e = 1f - (1f - p) * (1f - p) * (1f - p)   // easeOutCubic
+        val x = -150f + (960f + 150f) * e
+        val y = 900f + (400f - 900f) * e
+
+        for (i in 1..4) {
+            paint.style = Paint.Style.FILL
+            paint.color = Color.argb(60 - i * 12, 255, 255, 255)
+            c.drawCircle(x - i * 55f * (1f - e), y + i * 12f * (1f - e), 70f - i * 8f, paint)
+        }
+        drawDisc(c, x, y, 70f, Themes.pucks[Settings.puck].color)
+
+        if (introT > TITLE_AT) {
+            val a = ((introT - TITLE_AT) / 1.2f).coerceIn(0f, 1f)
+            text(c, "AIR HOCKEY", LW / 2, 700f, 170f, Color.argb((a * 255).toInt(), 255, 255, 255))
+            text(c, "Google TV", LW / 2, 800f, 46f, Color.argb((a * 255).toInt(), 0, 229, 255), false)
+        }
+        if (introT > SKIP_AFTER) {
+            val blink = 0.5f + 0.5f * sin(introT * 4f)
+            text(c, "اضغط أي زر للمتابعة", LW / 2, 1000f, 34f,
+                Color.argb((blink * 200).toInt(), 255, 255, 255), false)
         }
     }
 
-    private fun applyRim() {
-        val pc = puckPaint.color
-        val lum = 0.299 * Color.red(pc) + 0.587 * Color.green(pc) + 0.114 * Color.blue(pc)
-        rimPaint.color = if (lum > 150) Color.DKGRAY else Color.WHITE
+    private fun gameLayout(): Layout =
+        if (Settings.vertical) Layout(708f, 180f, 0.84f, true)
+        else Layout(260f, 180f, 1.4f, false)
+
+    private fun drawGame(c: Canvas) {
+        drawBackground(c)
+        val e = engine
+        val flash = if (e.goalFlash > 0f) e.flashSide else -1
+        drawBoard(c, gameLayout(), listOf(e.paddles[0], e.paddles[1], e.puck), flash)
+        drawHud(c)
+
+        if (!e.started && matchMode == Mode.VS_FRIEND && !secondConnected) {
+            text(c, "بانتظار اللاعب الثاني: وصّل يد تحكم ثانية", LW / 2, 620f, 46f, Color.WHITE)
+        }
+        if (e.started && !e.over && e.serveTimer > 0f) {
+            text(c, "${ceil(e.serveTimer).toInt()}", LW / 2, 672f, 200f, Color.argb(200, 255, 255, 255))
+        }
+        if (e.over) drawResult(c)
     }
 
-    private fun drawBodies(c: Canvas, puck: Body, a: Body, b: Body) {
-        puckPaint.color = Themes.pucks[Settings.puckIndex].color
-        applyRim()
-        p1Paint.color = Themes.paddles[Settings.paddle1Index].color
-        p2Paint.color = Themes.paddles[Settings.paddle2Index].color
+    private fun drawBoard(c: Canvas, L: Layout, bodies: List<Body>, flash: Int) {
+        val board = L.rect(0f, 0f, W, H)
+        paint.style = Paint.Style.FILL
+        paint.color = Themes.tables[Settings.table].color
+        c.drawRoundRect(board, 24f, 24f, paint)
 
-        drawPaddle(c, a, p1Paint)
-        drawPaddle(c, b, p2Paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 5f
+        paint.color = Color.argb(200, 255, 255, 255)
+        c.drawRoundRect(board, 24f, 24f, paint)
+        c.drawLine(L.px(W / 2, 0f), L.py(W / 2, 0f), L.px(W / 2, H), L.py(W / 2, H), paint)
+        c.drawCircle(L.px(W / 2, H / 2), L.py(W / 2, H / 2), 110f * L.s, paint)
 
-        c.drawCircle(puck.x + 4f, puck.y + 6f, puck.r, shadowPaint)
-        c.drawCircle(puck.x, puck.y, puck.r, puckPaint)
-        c.drawCircle(puck.x, puck.y, puck.r, rimPaint)
+        for (side in 0..1) {
+            val r = if (side == 0) L.rect(-18f, GOAL_TOP, 0f, GOAL_BOTTOM)
+            else L.rect(W, GOAL_TOP, W + 18f, GOAL_BOTTOM)
+            paint.style = Paint.Style.FILL
+            if (flash == side) {
+                paint.color = Color.argb(110, 255, 214, 0)
+                c.drawRect(RectF(r).also { it.inset(-14f, -14f) }, paint)
+                paint.color = Color.argb(255, 255, 214, 0)
+            } else {
+                paint.color = Color.argb(255, 15, 15, 20)
+            }
+            c.drawRect(r, paint)
+        }
+
+        val colors = listOf(
+            Themes.paddles[Settings.paddle1].color,
+            Themes.paddles[Settings.paddle2].color,
+            Themes.pucks[Settings.puck].color
+        )
+        for (i in bodies.indices) {
+            val b = bodies[i]
+            drawDisc(c, L.px(b.x, b.y), L.py(b.x, b.y), b.r * L.s, colors[i])
+        }
     }
 
-    private fun drawPaddle(c: Canvas, p: Body, paint: Paint) {
-        c.drawCircle(p.x + 4f, p.y + 6f, p.r, shadowPaint)
-        c.drawCircle(p.x, p.y, p.r, paint)
-        c.drawCircle(p.x, p.y, p.r * 0.45f, capPaint)
+    private fun drawDisc(c: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(90, 0, 0, 0)
+        c.drawCircle(cx + r * 0.12f, cy + r * 0.18f, r, paint)
+        paint.color = color
+        c.drawCircle(cx, cy, r, paint)
+        paint.color = Color.argb(90, 255, 255, 255)
+        c.drawCircle(cx - r * 0.2f, cy - r * 0.25f, r * 0.45f, paint)
+    }
+
+    private fun sideName(i: Int): String = if (matchMode == Mode.VS_AI) {
+        if (i == 0) "أنت" else "الذكاء الاصطناعي"
+    } else {
+        "اللاعب ${i + 1}"
     }
 
     private fun drawHud(c: Canvas) {
-        val v = Settings.vertical
-
-        // النقاط: في الوضع الأفقي يساراً ويميناً، وفي العمودي أسفل وأعلى
-        scorePaint.color = Themes.paddles[Settings.paddle1Index].color
-        c.drawText(engine.score1.toString(), if (v) VW / 2 else VW * 0.3f, if (v) 1045f else 95f, scorePaint)
-        scorePaint.color = Themes.paddles[Settings.paddle2Index].color
-        c.drawText(engine.score2.toString(), if (v) VW / 2 else VW * 0.7f, 95f, scorePaint)
-
-        // عد تنازلي قبل الإرسال
-        if (engine.winner == 0 && engine.serveTimer > 0f) {
-            countPaint.alpha = 150
-            c.drawText(ceil(engine.serveTimer).toInt().toString(), VW / 2, VH / 2 + 70f, countPaint)
+        val e = engine
+        if (e.overtime) {
+            text(c, "الوقت الإضافي", LW / 2, 124f, 56f, GOLD)
+        } else {
+            val total = ceil(e.timeLeft.coerceAtLeast(0f)).toInt()
+            val clock = "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
+            text(c, clock, LW / 2, 130f, 84f, Color.WHITE)
         }
+        val soft = Color.argb(200, 255, 255, 255)
+        text(c, sideName(0), 760f, 62f, 30f, soft)
+        text(c, sideName(1), 1160f, 62f, 30f, soft)
+        text(c, "${e.score[0]}", 760f, 130f, 100f, Themes.paddles[Settings.paddle1].color)
+        text(c, "${e.score[1]}", 1160f, 130f, 100f, Themes.paddles[Settings.paddle2].color)
+    }
 
-        // انتظار اللاعب الثاني في وضع الأصدقاء
-        if (engine.mode == Mode.VS_FRIEND && !secondPadSeen) {
-            c.drawText("بانتظار اللاعب الثاني: وصّل يد تحكم ثانية", 40f, VH - 40f, hintPaint)
+    private fun drawPreview(c: Canvas) {
+        val L = if (Settings.vertical) Layout(1240f, 240f, 0.6f, true)
+        else Layout(1120f, 360f, 0.6f, false)
+        text(c, "معاينة", 1420f, 200f, 44f, Color.WHITE)
+        drawBoard(
+            c, L,
+            listOf(Body(120f, H / 2, PADDLE_R), Body(W - 120f, H / 2, PADDLE_R), Body(W / 2 - 60f, H / 2, PUCK_R)),
+            -1
+        )
+    }
+
+    private fun drawResult(c: Canvas) {
+        dim(c, 170)
+        val e = engine
+        text(c, "انتهت المباراة", LW / 2, 420f, 120f, Color.WHITE)
+        text(c, "الفائز: ${sideName(e.winner)}", LW / 2, 530f, 70f, GOLD)
+        text(c, "${e.score[0]} - ${e.score[1]}", LW / 2, 630f, 90f, Color.WHITE)
+        text(c, "OK: مباراة جديدة   •   BACK: القائمة الرئيسية", LW / 2, 740f, 38f,
+            Color.argb(190, 255, 255, 255), false)
+    }
+}
+
+/**
+ * الأصوات: صفارات وهتاف مولَّدة برمجياً (بدون ملفات صوتية)،
+ * وأصوات ارتطام خفيفة عبر ToneGenerator.
+ */
+private class SoundBank {
+    private val rate = 22050
+    private val tone: ToneGenerator? = try {
+        ToneGenerator(AudioManager.STREAM_MUSIC, 80)
+    } catch (e: Exception) {
+        null
+    }
+    private val startWhistle: AudioTrack? = track(whistle(0.9f))
+    private val endWhistle: AudioTrack? = track(
+        concat(whistle(0.5f), silence(0.12f), whistle(0.5f), silence(0.12f), whistle(1.2f))
+    )
+    private val cheer: AudioTrack? = track(crowd(2.8f))
+
+    fun play(s: Sfx) {
+        when (s) {
+            Sfx.START -> playTrack(startWhistle)
+            Sfx.END -> playTrack(endWhistle)
+            Sfx.GOAL -> playTrack(cheer)
+            Sfx.HIT -> tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 60)
+            Sfx.WALL -> tone?.startTone(ToneGenerator.TONE_PROP_ACK, 40)
         }
+    }
 
-        // شاشة الفوز
-        if (engine.winner != 0) {
-            c.drawRect(0f, 0f, VW, VH, overlayPaint)
-            val name = if (engine.winner == 1) {
-                if (engine.mode == Mode.VS_AI) "فزت!" else "فاز اللاعب 1"
-            } else {
-                if (engine.mode == Mode.VS_AI) "فاز الذكاء الاصطناعي" else "فاز اللاعب 2"
+    fun release() {
+        listOf(startWhistle, endWhistle, cheer).forEach {
+            try {
+                it?.release()
+            } catch (e: Exception) {
             }
-            c.drawText(name, VW / 2, VH / 2 - 10f, bigPaint)
-            c.drawText("OK: مباراة جديدة     رجوع: القائمة", VW / 2, VH / 2 + 80f, smallPaint)
+        }
+        tone?.release()
+    }
+
+    private fun playTrack(t: AudioTrack?) {
+        if (t == null) return
+        try {
+            t.stop()
+            t.setPlaybackHeadPosition(0)
+            t.play()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun track(data: FloatArray): AudioTrack? = try {
+        val pcm = ShortArray(data.size) { (data[it].coerceIn(-1f, 1f) * 32767f).toInt().toShort() }
+        val t = AudioTrack(
+            AudioManager.STREAM_MUSIC, rate, AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT, pcm.size * 2, AudioTrack.MODE_STATIC
+        )
+        t.write(pcm, 0, pcm.size)
+        t
+    } catch (e: Exception) {
+        null
+    }
+
+    private fun silence(sec: Float): FloatArray = FloatArray((sec * rate).toInt())
+
+    private fun concat(vararg parts: FloatArray): FloatArray {
+        val out = FloatArray(parts.sumOf { it.size })
+        var pos = 0
+        for (p in parts) {
+            p.copyInto(out, pos)
+            pos += p.size
+        }
+        return out
+    }
+
+    /** صفارة حكم: تردد 2800Hz مع اهتزاز خفيف. */
+    private fun whistle(sec: Float): FloatArray {
+        val n = (sec * rate).toInt()
+        return FloatArray(n) { i ->
+            val t = i / rate.toFloat()
+            val env = min(1f, min(t / 0.03f, (sec - t) / 0.06f)).coerceAtLeast(0f)
+            val phase = 2 * PI * 2800 * t + 1.5 * sin(2 * PI * 30 * t)
+            (sin(phase) * 0.45 * env).toFloat()
+        }
+    }
+
+    /** هتاف جمهور: ضجيج مفلتر مع تضخيم متموج ثم خفوت. */
+    private fun crowd(sec: Float): FloatArray {
+        val n = (sec * rate).toInt()
+        val rnd = Random(42)
+        var lo = 0f
+        var hi = 0f
+        return FloatArray(n) { i ->
+            val t = i / rate.toFloat()
+            val noise = rnd.nextFloat() * 2f - 1f
+            lo += 0.08f * (noise - lo)
+            hi += 0.5f * (noise - hi)
+            val swell = 0.7f + 0.3f * sin(2 * PI * 2.4 * t).toFloat()
+            val fade = (1f - t / sec).coerceAtLeast(0f).pow(1.5f)
+            val attack = min(1f, t / 0.2f)
+            (lo * 3.5f + (noise - hi) * 0.35f) * swell * fade * attack * 0.8f
         }
     }
 }
