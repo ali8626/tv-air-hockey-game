@@ -9,9 +9,7 @@ import android.view.MotionEvent
 class MainActivity : Activity() {
 
     private lateinit var gameView: AirHockeyView
-
-    // ربط أجهزة يد التحكم باللاعبين (0 = الأول، 1 = الثاني)
-    private val devicePlayer = HashMap<Int, Int>()
+    private val gamepadIds = ArrayList<Int>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -20,63 +18,44 @@ class MainActivity : Activity() {
         setContentView(gameView)
     }
 
-    override fun onResume() {
-        super.onResume()
-        gameView.resume()
-    }
-
-    override fun onPause() {
-        gameView.pause()
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        gameView.release()
-        super.onDestroy()
-    }
-
-    // أزرار الريموت ويد التحكم
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
-            val player = playerOf(event.deviceId, event.source)
-            val down = event.action == KeyEvent.ACTION_DOWN
-            if (gameView.onKey(event.keyCode, down, player)) return true
-        }
-        return super.dispatchKeyEvent(event)
+        val down = event.action == KeyEvent.ACTION_DOWN
+        val up = event.action == KeyEvent.ACTION_UP
+        if (!down && !up) return super.dispatchKeyEvent(event)
+        if (down && event.repeatCount > 0) return true
+        gameView.onKey(event.keyCode, down, playerOf(event.deviceId))
+        return true
     }
 
-    // عصا يد التحكم
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         val isJoystick =
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        if (!isJoystick) return super.dispatchGenericMotionEvent(event)
+        if (event.action != MotionEvent.ACTION_MOVE) return true
 
-        if (isJoystick && event.action == MotionEvent.ACTION_MOVE) {
-            val player = playerOf(event.deviceId, event.source)
-            val x = (event.getAxisValue(MotionEvent.AXIS_X) +
-                    event.getAxisValue(MotionEvent.AXIS_HAT_X)).coerceIn(-1f, 1f)
-            val y = (event.getAxisValue(MotionEvent.AXIS_Y) +
-                    event.getAxisValue(MotionEvent.AXIS_HAT_Y)).coerceIn(-1f, 1f)
-            gameView.setStick(player, x, y)
-            return true
-        }
-        return super.dispatchGenericMotionEvent(event)
+        val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
+        val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        val x = if (hatX != 0f) hatX else event.getAxisValue(MotionEvent.AXIS_X)
+        val y = if (hatY != 0f) hatY else event.getAxisValue(MotionEvent.AXIS_Y)
+
+        gameView.setStick(playerOf(event.deviceId), x, y)
+        return true
     }
 
     /**
-     * الريموت وأي جهاز غير يد تحكم يتحكم باللاعب الأول.
-     * أول يد تحكم تُربط باللاعب الأول، والثانية باللاعب الثاني.
+     * الريموت وأي جهاز غير Gamepad يُعامَل كلاعب 0.
+     * أول يد تحكم متصلة تصبح اللاعب 0، والثانية اللاعب 1.
      */
-    private fun playerOf(deviceId: Int, source: Int): Int {
+    private fun playerOf(deviceId: Int): Int {
+        val dev = InputDevice.getDevice(deviceId) ?: return 0
         val isPad =
-            (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
-                    (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+            (dev.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (dev.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
         if (!isPad) return 0
-
-        devicePlayer[deviceId]?.let { return it }
-        if (devicePlayer.size >= 2) return 0
-
-        val player = devicePlayer.size
-        devicePlayer[deviceId] = player
-        return player
+        if (!gamepadIds.contains(deviceId)) {
+            if (gamepadIds.size >= 2) return 0
+            gamepadIds.add(deviceId)
+        }
+        return gamepadIds.indexOf(deviceId)
     }
 }
