@@ -54,6 +54,7 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val logoRect = RectF()
+    private val hudRect = RectF()
     private val sfx = SoundBank()
 
     private var screen = Screen.INTRO
@@ -359,6 +360,26 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawText(s, x, y, paint)
     }
 
+    /** رسم نص متمركز عمودياً حول cy مع تحديد المحاذاة الأفقية. */
+    private fun textAligned(
+        c: Canvas,
+        s: String,
+        x: Float,
+        cy: Float,
+        size: Float,
+        color: Int,
+        align: Paint.Align = Paint.Align.CENTER,
+        bold: Boolean = true
+    ) {
+        paint.style = Paint.Style.FILL
+        paint.color = color
+        paint.textSize = size
+        paint.textAlign = align
+        paint.typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        val baseline = cy - (paint.ascent() + paint.descent()) / 2f
+        c.drawText(s, x, baseline, paint)
+    }
+
     /** رسم الشعار العصري المتوهج (الأيقونة + النص النيون). */
     private fun drawModernLogo(c: Canvas, cx: Float, cy: Float, scale: Float, alpha: Float, t: Float, showPuck: Boolean = true) {
         val a = alpha.coerceIn(0f, 1f)
@@ -372,14 +393,12 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         val ex = -250f
         val ey = 0f
 
-        // هالة خلفية متوهجة للشعار
         logoPaint.style = Paint.Style.FILL
         logoPaint.color = Color.argb((28 * a * pulse).toInt(), 0, 229, 255)
         c.drawCircle(ex - 25f, ey + 20f, 135f, logoPaint)
         logoPaint.color = Color.argb((24 * a * pulse).toInt(), 255, 46, 99)
         c.drawCircle(ex + 30f, ey - 20f, 135f, logoPaint)
 
-        // الحلقة المزدوجة (سماوي + وردي نيون)
         logoRect.set(ex - 104f, ey - 104f, ex + 104f, ey + 104f)
         logoPaint.style = Paint.Style.STROKE
         logoPaint.strokeCap = Paint.Cap.ROUND
@@ -395,7 +414,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawArc(logoRect, 248f, 176f, false, logoPaint)
 
         if (showPuck) {
-            // ذيل سرعة القرص
             logoPaint.strokeWidth = 36f
             logoPaint.color = Color.argb((65 * a).toInt(), 0, 229, 255)
             c.drawLine(ex - 98f, ey + 74f, ex - 36f, ey + 18f, logoPaint)
@@ -405,7 +423,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             c.drawLine(ex - 84f, ey + 86f, ex - 32f, ey + 36f, logoPaint)
             c.drawLine(ex - 102f, ey + 52f, ex - 52f, ey + 4f, logoPaint)
 
-            // القرص النيون
             val px = ex - 36f
             val py = ey + 20f
             logoPaint.style = Paint.Style.FILL
@@ -422,7 +439,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             c.drawCircle(px, py, 13f, logoPaint)
         }
 
-        // المضرب الوردي العصري
         val mx = ex + 36f
         val my = ey - 42f
         logoPaint.style = Paint.Style.FILL
@@ -435,7 +451,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         logoPaint.color = Color.argb((255 * a).toInt(), 255, 255, 255)
         c.drawCircle(mx, my, 16f, logoPaint)
 
-        // شرارات الاصطدام
         logoPaint.style = Paint.Style.STROKE
         logoPaint.strokeCap = Paint.Cap.ROUND
         logoPaint.strokeWidth = 8f
@@ -443,7 +458,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawLine(ex - 18f, ey - 26f, ex - 38f, ey - 46f, logoPaint)
         c.drawLine(ex + 12f, ey + 8f, ex + 32f, ey + 28f, logoPaint)
 
-        // النص العصري AIR HOCKEY
         val tx = -95f
         logoPaint.style = Paint.Style.FILL
         logoPaint.textAlign = Paint.Align.LEFT
@@ -464,7 +478,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawText("HOCKEY", tx, 68f, logoPaint)
         logoPaint.letterSpacing = 0f
 
-        // خط السرعة السفلي
         logoPaint.style = Paint.Style.STROKE
         logoPaint.strokeWidth = 9f
         logoPaint.color = Color.argb((255 * a).toInt(), 255, 46, 99)
@@ -481,7 +494,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         val logoCy = 440f
         val logoScale = 1.18f
 
-        // موقع القرص النهائي داخل الشعار
         val targetX = logoCx + (-250f - 36f) * logoScale
         val targetY = logoCy + 20f * logoScale
 
@@ -597,18 +609,33 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
 
     private fun drawHud(c: Canvas) {
         val e = engine
+        val cy = 92f
+
+        // كبسولة التوقيت في المنتصف
+        hudRect.set(830f, 44f, 1090f, 140f)
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(150, 16, 24, 44)
+        c.drawRoundRect(hudRect, 22f, 22f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 2.5f
+        paint.color = Color.argb(95, 0, 229, 255)
+        c.drawRoundRect(hudRect, 22f, 22f, paint)
+
         if (e.overtime) {
-            text(c, "الوقت الإضافي", LW / 2, 124f, 56f, GOLD)
+            textAligned(c, "الوقت الإضافي", LW / 2, cy, 38f, GOLD)
         } else {
             val total = ceil(e.timeLeft.coerceAtLeast(0f)).toInt()
             val clock = "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
-            text(c, clock, LW / 2, 130f, 84f, Color.WHITE)
+            textAligned(c, clock, LW / 2, cy, 72f, Color.WHITE)
         }
-        val soft = Color.argb(200, 255, 255, 255)
-        text(c, sideName(0), 760f, 62f, 30f, soft)
-        text(c, sideName(1), 1160f, 62f, 30f, soft)
-        text(c, "${e.score[0]}", 760f, 130f, 100f, Themes.paddles[Settings.paddle1].color)
-        text(c, "${e.score[1]}", 1160f, 130f, 100f, Themes.paddles[Settings.paddle2].color)
+
+        // النتيجة على يمين ويسار التوقيت، واسم كل لاعب بجانب عدد أهدافه على نفس الخط
+        val nameColor = Color.argb(235, 255, 255, 255)
+        textAligned(c, "${e.score[0]}", 755f, cy, 86f, Themes.paddles[Settings.paddle1].color)
+        textAligned(c, sideName(0), 680f, cy, 44f, nameColor, Paint.Align.RIGHT)
+
+        textAligned(c, "${e.score[1]}", 1165f, cy, 86f, Themes.paddles[Settings.paddle2].color)
+        textAligned(c, sideName(1), 1240f, cy, 44f, nameColor, Paint.Align.LEFT)
     }
 
     private fun drawPreview(c: Canvas) {
