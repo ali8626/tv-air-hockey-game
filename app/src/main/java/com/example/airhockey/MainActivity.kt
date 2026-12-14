@@ -10,12 +10,13 @@ class MainActivity : Activity() {
 
     private lateinit var gameView: AirHockeyView
 
-    // ربط كل جهاز تحكم بلاعب (0 = الأيسر، 1 = الأيمن)
-    private val deviceToPlayer = HashMap<Int, Int>()
+    // ربط أجهزة يد التحكم باللاعبين (0 = الأول، 1 = الثاني)
+    private val devicePlayer = HashMap<Int, Int>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        gameView = AirHockeyView(this)
+        Settings.init(this)
+        gameView = AirHockeyView(this) { finish() }
         setContentView(gameView)
     }
 
@@ -29,34 +30,53 @@ class MainActivity : Activity() {
         super.onPause()
     }
 
-    // أزرار الريموت (D-Pad) ويد التحكم
+    override fun onDestroy() {
+        gameView.release()
+        super.onDestroy()
+    }
+
+    // أزرار الريموت ويد التحكم
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN || event.action == KeyEvent.ACTION_UP) {
-            val handled = gameView.onKey(event.keyCode, event.action == KeyEvent.ACTION_DOWN)
-            if (handled) return true
+            val player = playerOf(event.deviceId, event.source)
+            val down = event.action == KeyEvent.ACTION_DOWN
+            if (gameView.onKey(event.keyCode, down, player)) return true
         }
         return super.dispatchKeyEvent(event)
     }
 
-    // عصا يد التحكم (Analog Stick)
+    // عصا يد التحكم
     override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
         val isJoystick =
             (event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
 
         if (isJoystick && event.action == MotionEvent.ACTION_MOVE) {
-            val player = deviceToPlayer.getOrPut(event.deviceId) {
-                if (deviceToPlayer.size < 2) deviceToPlayer.size else -1
-            }
-            if (player >= 0) {
-                // بعض الأزرار ترسل الاتجاه عبر HAT بدلاً من العصا
-                val x = (event.getAxisValue(MotionEvent.AXIS_X) +
-                        event.getAxisValue(MotionEvent.AXIS_HAT_X)).coerceIn(-1f, 1f)
-                val y = (event.getAxisValue(MotionEvent.AXIS_Y) +
-                        event.getAxisValue(MotionEvent.AXIS_HAT_Y)).coerceIn(-1f, 1f)
-                gameView.setStick(player, x, y)
-                return true
-            }
+            val player = playerOf(event.deviceId, event.source)
+            val x = (event.getAxisValue(MotionEvent.AXIS_X) +
+                    event.getAxisValue(MotionEvent.AXIS_HAT_X)).coerceIn(-1f, 1f)
+            val y = (event.getAxisValue(MotionEvent.AXIS_Y) +
+                    event.getAxisValue(MotionEvent.AXIS_HAT_Y)).coerceIn(-1f, 1f)
+            gameView.setStick(player, x, y)
+            return true
         }
         return super.dispatchGenericMotionEvent(event)
+    }
+
+    /**
+     * الريموت وأي جهاز غير يد تحكم يتحكم باللاعب الأول.
+     * أول يد تحكم تُربط باللاعب الأول، والثانية باللاعب الثاني.
+     */
+    private fun playerOf(deviceId: Int, source: Int): Int {
+        val isPad =
+            (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+                    (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        if (!isPad) return 0
+
+        devicePlayer[deviceId]?.let { return it }
+        if (devicePlayer.size >= 2) return 0
+
+        val player = devicePlayer.size
+        devicePlayer[deviceId] = player
+        return player
     }
 }
