@@ -6,53 +6,48 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 
-/** عنصر في القائمة. نصه قد يتغير (مثل قيمة الصعوبة) */
 class MenuItem(
     val text: () -> String,
     val onSelect: () -> Unit,
     val onChange: ((Int) -> Unit)? = null
 )
 
-/** قائمة بسيطة قابلة للتنقل بالريموت أو يد التحكم */
-class Menu(private val items: List<MenuItem>) {
+class Menu(val items: List<MenuItem>) {
+    var sel = 0
 
-    var selected = 0
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textSize = 50f
+        typeface = Typeface.DEFAULT_BOLD
+        textAlign = Paint.Align.CENTER
+    }
+    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val rect = RectF()
 
-    fun move(delta: Int) {
-        selected = (selected + delta + items.size) % items.size
+    fun move(d: Int) {
+        sel = ((sel + d) % items.size + items.size) % items.size
     }
 
     fun activate() {
-        items[selected].onSelect()
+        items[sel].onSelect()
     }
 
-    fun change(delta: Int) {
-        items[selected].onChange?.invoke(delta)
-    }
-
-    private val boxPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(70, 255, 255, 255)
-    }
-    private val selPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#FFB300")
-    }
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textSize = 50f
-        textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
+    fun change(d: Int) {
+        items[sel].onChange?.invoke(d)
     }
 
     fun draw(c: Canvas, cx: Float, top: Float, spacing: Float) {
-        items.forEachIndexed { i, item ->
-            val sel = i == selected
+        for ((i, item) in items.withIndex()) {
             val y = top + i * spacing
-            c.drawRoundRect(
-                RectF(cx - 400f, y - 42f, cx + 400f, y + 42f),
-                42f, 42f,
-                if (sel) selPaint else boxPaint
-            )
-            textPaint.color = if (sel) Color.parseColor("#0A1A2F") else Color.WHITE
-            c.drawText(item.text(), cx, y + 17f, textPaint)
+            val focus = i == sel
+            if (focus) {
+                boxPaint.color = Color.argb(80, 255, 255, 255)
+                rect.set(cx - 430f, y - spacing * 0.5f + 6f, cx + 430f, y + spacing * 0.5f - 6f)
+                c.drawRoundRect(rect, 22f, 22f, boxPaint)
+            }
+            textPaint.color = if (focus) Color.WHITE else Color.argb(170, 255, 255, 255)
+            c.drawText(item.text(), cx, y + 18f, textPaint)
         }
     }
 }
