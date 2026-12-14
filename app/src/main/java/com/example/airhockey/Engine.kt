@@ -1,250 +1,286 @@
 package com.example.airhockey
 
 import kotlin.math.abs
-import kotlin.math.exp
-import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-/** جسم دائري: قرص أو مضرب */
+// أبعاد المنطقة المنطقية للوح
+const val W = 1000f
+const val H = 600f
+const val GOAL_TOP = H * 0.32f
+const val GOAL_BOTTOM = H * 0.68f
+const val MAX_SPEED = 1500f
+const val PADDLE_SPEED = 700f
+const val BOUNCE = 0.9f
+const val FRICTION = 0.12f
+const val PUCK_R = 22f
+const val PADDLE_R = 45f
+const val SERVE_SPEED = 350f
+const val SERVE_DELAY = 1.5f
+const val GOAL_FLASH_TIME = 0.8f
+const val END_SOUND_DELAY = 1.8f
+
+enum class Mode { VS_AI, VS_FRIEND }
+enum class Sfx { START, END, HIT, WALL, GOAL }
+
+class AiLevel(val speed: Float, val reaction: Float, val error: Float)
+
+val AI_LEVELS = listOf(
+    AiLevel(330f, 0.40f, 90f),   // سهل
+    AiLevel(480f, 0.20f, 35f),   // متوسط
+    AiLevel(680f, 0.06f, 5f)     // صعب
+)
+
 class Body(var x: Float, var y: Float, val r: Float) {
     var vx = 0f
     var vy = 0f
 }
 
-enum class Mode { VS_AI, VS_FRIEND }
+/**
+ * منطق اللعبة: الفيزياء، الذكاء الاصطناعي، النقاط، والتوقيت.
+ * player 0 يدافع عن المرمى الأيسر (x = 0)، player 1 عن المرمى الأيمن (x = W).
+ */
+class Engine(
+    val mode: Mode,
+    private val ai: AiLevel,
+    val winGoals: Int,
+    matchSeconds: Float
+) {
+    val puck = Body(W / 2, H / 2, PUCK_R)
+    val paddles = arrayOf(Body(120f, H / 2, PADDLE_R), Body(W - 120f, H / 2, PADDLE_R))
+    val score = IntArray(2)
+    val input = Array(2) { FloatArray(2) }      // اتجاه كل مضرب في إحداثيات اللوح، من -1 إلى 1
+    val sounds = ArrayList<Sfx>()               // أحداث صوتية تُقرأ وتُفرغ من واجهة العرض
 
-/** إعدادات كل مستوى صعوبة للذكاء الاصطناعي */
-class AiLevel(val speed: Float, val reaction: Float, val error: Float)
+    var timeLeft = matchSeconds
+    var started = false
+    var over = false
+    var overtime = false
+    var winner = -1
+    var serveTimer = 0f
+    var goalFlash = 0f
+    var flashSide = -1                          // جانب المرمى الذي استقبل الهدف
 
-/** منطق اللعبة: الفيزياء والذكاء الاصطناعي والنقاط (بدون رسم) */
-class Engine {
+    private var serveSide = 0
+    private var endIn = -1f
+    private var aiTimer = 0f
+    private var aiTargetX = W * 0.82f
+    private var aiTargetY = H / 2
 
-    companion object {
-        const val W = 1000f                 // عرض الطاولة المنطقي
-        const val H = 600f                  // ارتفاع الطاولة المنطقي
-        const val GOAL_TOP = H * 0.32f
-        const val GOAL_BOTTOM = H * 0.68f
-        private const val MAX_SPEED = 1500f
-        private const val PADDLE_SPEED = 700f
-        private const val BOUNCE = 0.9f
-
-        val AI_LEVELS = arrayOf(
-            AiLevel(speed = 330f, reaction = 0.40f, error = 90f),  // سهل: رد فعل بطيء وأخطاء كبيرة
-            AiLevel(speed = 480f, reaction = 0.20f, error = 35f),  // متوسط
-            AiLevel(speed = 680f, reaction = 0.06f, error = 5f)    // صعب: سريع ودقيق
-        )
+    fun begin() {
+        if (started) return
+        started = true
+        sounds.add(Sfx.START)
+        resetPuck(Random.nextInt(2))
     }
 
-    val puck = Body(W / 2, H / 2, 22f)
-    val p1 = Body(W * 0.2f, H / 2, 45f)     // اللاعب الأول (الأيسر منطقياً)
-    val p2 = Body(W * 0.8f, H / 2, 45f)     // اللاعب الثاني أو الذكاء الاصطناعي
-
-    /** اتجاه كل لاعب بإحداثيات الطاولة المنطقية (-1..1) يحدده الـ View */
-    val dir = Array(2) { FloatArray(2) }
-
-    var mode = Mode.VS_AI
-    var aiLevel = 1
-    var winScore = 7
-
-    var score1 = 0
-    var score2 = 0
-    var serveTimer = 0f
-    var winner = 0
-    var goalFlash = 0f
-    var goalRight = false
-
-    /** أحداث الصوت: "hit" و "goal" و "win" */
-    var onEvent: ((String) -> Unit)? = null
-
-    private var aiTargetX = W * 0.8f
-    private var aiTargetY = H / 2
-    private var aiThink = 0f
-
-    fun start(newMode: Mode) {
-        mode = newMode
-        score1 = 0
-        score2 = 0
-        winner = 0
-        goalFlash = 0f
-        p1.x = W * 0.2f; p1.y = H / 2; p1.vx = 0f; p1.vy = 0f
-        p2.x = W * 0.8f; p2.y = H / 2; p2.vx = 0f; p2.vy = 0f
-        aiThink = 0f
-        resetPuck(Random.nextBoolean())
+    fun setInput(i: Int, dx: Float, dy: Float) {
+        input[i][0] = dx
+        input[i][1] = dy
     }
 
     fun update(dt: Float) {
-        if (goalFlash > 0f) goalFlash -= dt
-        if (winner != 0) return
-
-        movePaddle(p1, 0, dir[0][0] * PADDLE_SPEED * dt, dir[0][1] * PADDLE_SPEED * dt, dt)
-
-        if (mode == Mode.VS_AI) {
-            updateAi(dt)
-        } else {
-            movePaddle(p2, 1, dir[1][0] * PADDLE_SPEED * dt, dir[1][1] * PADDLE_SPEED * dt, dt)
+        if (endIn > 0f) {
+            endIn -= dt
+            if (endIn <= 0f) {
+                endIn = -1f
+                sounds.add(Sfx.END)
+            }
         }
+        if (goalFlash > 0f) goalFlash -= dt
+
+        if (mode == Mode.VS_AI) updateAi(dt)
+        movePaddle(0, dt)
+        movePaddle(1, dt)
+
+        if (!started || over) return
 
         if (serveTimer > 0f) {
             serveTimer -= dt
-        } else {
-            updatePuck(dt)
+            if (serveTimer <= 0f) {
+                serveTimer = 0f
+                launch()
+            }
+            return
+        }
+
+        if (!overtime) {
+            timeLeft -= dt
+            if (timeLeft <= 0f) {
+                timeLeft = 0f
+                if (score[0] != score[1]) finish(if (score[0] > score[1]) 0 else 1)
+                else overtime = true
+            }
+        }
+        if (over) return
+
+        for (step in 0 until 2) {
+            if (stepPuck(dt / 2f)) break
         }
     }
 
-    // ---------- الذكاء الاصطناعي ----------
-
-    private fun updateAi(dt: Float) {
-        val lv = AI_LEVELS[aiLevel]
-        aiThink -= dt
-        if (aiThink <= 0f) {
-            aiThink = lv.reaction
-            val (tx, ty) = aiTarget()
-            aiTargetX = tx + (Random.nextFloat() * 2f - 1f) * lv.error
-            aiTargetY = ty + (Random.nextFloat() * 2f - 1f) * lv.error
-        }
-        val maxStep = lv.speed * dt
-        movePaddle(
-            p2, 1,
-            (aiTargetX - p2.x).coerceIn(-maxStep, maxStep),
-            (aiTargetY - p2.y).coerceIn(-maxStep, maxStep),
-            dt
-        )
+    private fun resetPuck(conceding: Int) {
+        puck.x = W / 2
+        puck.y = H / 2
+        puck.vx = 0f
+        puck.vy = 0f
+        serveSide = conceding
+        serveTimer = SERVE_DELAY
     }
 
-    private fun aiTarget(): Pair<Float, Float> {
-        val defendX = W * 0.82f
-        val movingToAi = puck.vx > 0f
-        return when {
-            // القرص في ملعب الذكاء وليس قادماً نحوه: نهاجم
-            puck.x > W * 0.55f && !movingToAi -> Pair(min(puck.x + 20f, W - p2.r), puck.y)
-            // القرص قادم نحو المرمى: نتوقع مكان وصوله
-            movingToAi -> Pair(defendX, predictY(defendX))
-            // القرص بعيد: نتمركز أمام المرمى
-            else -> Pair(defendX, H / 2 + (puck.y - H / 2) * 0.4f)
-        }
+    private fun launch() {
+        val dir = if (serveSide == 0) -1f else 1f
+        puck.vx = dir * SERVE_SPEED
+        puck.vy = (Random.nextFloat() * 2f - 1f) * 120f
     }
 
-    /** توقع ارتفاع القرص عند الوصول إلى x المطلوب مع الارتداد من الجدران */
-    private fun predictY(targetX: Float): Float {
-        if (puck.vx <= 1f) return puck.y
-        val t = ((targetX - puck.x) / puck.vx).coerceIn(0f, 2f)
-        return reflect(puck.y + puck.vy * t, puck.r, H - puck.r)
+    private fun movePaddle(i: Int, dt: Float) {
+        val p = paddles[i]
+        p.vx = input[i][0] * PADDLE_SPEED
+        p.vy = input[i][1] * PADDLE_SPEED
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        val minX = if (i == 0) PADDLE_R else W / 2 + PADDLE_R
+        val maxX = if (i == 0) W / 2 - PADDLE_R else W - PADDLE_R
+        p.x = p.x.coerceIn(minX, maxX)
+        p.y = p.y.coerceIn(PADDLE_R, H - PADDLE_R)
     }
 
-    private fun reflect(v: Float, lo: Float, hi: Float): Float {
-        val range = hi - lo
-        var m = (v - lo) % (2f * range)
-        if (m < 0f) m += 2f * range
-        return lo + if (m > range) 2f * range - m else m
-    }
+    /** يعيد true إذا حدث هدف. */
+    private fun stepPuck(dt: Float): Boolean {
+        val p = puck
+        p.x += p.vx * dt
+        p.y += p.vy * dt
+        val damp = max(0f, 1f - FRICTION * dt)
+        p.vx *= damp
+        p.vy *= damp
 
-    // ---------- الحركة والفيزياء ----------
+        collide(paddles[0])
+        collide(paddles[1])
 
-    private fun movePaddle(p: Body, side: Int, dx: Float, dy: Float, dt: Float) {
-        val ox = p.x
-        val oy = p.y
-        p.x = if (side == 0) {
-            (p.x + dx).coerceIn(p.r, W / 2 - p.r)
-        } else {
-            (p.x + dx).coerceIn(W / 2 + p.r, W - p.r)
+        if (p.y < PUCK_R) {
+            p.y = PUCK_R
+            p.vy = abs(p.vy) * BOUNCE
+            sounds.add(Sfx.WALL)
         }
-        p.y = (p.y + dy).coerceIn(p.r, H - p.r)
-        p.vx = (p.x - ox) / dt
-        p.vy = (p.y - oy) / dt
-    }
-
-    private fun updatePuck(dt: Float) {
-        puck.x += puck.vx * dt
-        puck.y += puck.vy * dt
-
-        // احتكاك خفيف يمثل الطاولة الهوائية
-        val damping = exp(-0.15f * dt)
-        puck.vx *= damping
-        puck.vy *= damping
-
-        val sp = hypot(puck.vx, puck.vy)
-        if (sp > MAX_SPEED) {
-            puck.vx *= MAX_SPEED / sp
-            puck.vy *= MAX_SPEED / sp
+        if (p.y > H - PUCK_R) {
+            p.y = H - PUCK_R
+            p.vy = -abs(p.vy) * BOUNCE
+            sounds.add(Sfx.WALL)
         }
 
-        // الجدران العلوية والسفلية
-        if (puck.y - puck.r < 0f) {
-            puck.y = puck.r
-            puck.vy = abs(puck.vy) * BOUNCE
-        }
-        if (puck.y + puck.r > H) {
-            puck.y = H - puck.r
-            puck.vy = -abs(puck.vy) * BOUNCE
-        }
-
-        // الأهداف
-        val inGoal = puck.y > GOAL_TOP && puck.y < GOAL_BOTTOM
-        if (puck.x < 0f && inGoal) { onGoal(2); return }
-        if (puck.x > W && inGoal) { onGoal(1); return }
-
-        // الجدران الجانبية (خارج الهدف فقط)
-        if (puck.x - puck.r < 0f && !inGoal) {
-            puck.x = puck.r
-            puck.vx = abs(puck.vx) * BOUNCE
-        }
-        if (puck.x + puck.r > W && !inGoal) {
-            puck.x = W - puck.r
-            puck.vx = -abs(puck.vx) * BOUNCE
-        }
-
-        val hit1 = collide(puck, p1)
-        val hit2 = collide(puck, p2)
-        if (hit1 || hit2) onEvent?.invoke("hit")
-    }
-
-    private fun collide(b: Body, p: Body): Boolean {
-        val dx = b.x - p.x
-        val dy = b.y - p.y
-        val dist = sqrt(dx * dx + dy * dy)
-        val minDist = b.r + p.r
-        if (dist >= minDist || dist == 0f) return false
-
-        val nx = dx / dist
-        val ny = dy / dist
-
-        // فصل الجسمين حتى لا يتداخلا
-        b.x += nx * (minDist - dist)
-        b.y += ny * (minDist - dist)
-
-        // الارتداد بالنسبة لسرعة المضرب
-        val vn = (b.vx - p.vx) * nx + (b.vy - p.vy) * ny
-        if (vn < 0f) {
-            val j = -(1f + BOUNCE) * vn
-            b.vx += j * nx
-            b.vy += j * ny
+        val inMouth = p.y > GOAL_TOP && p.y < GOAL_BOTTOM
+        if (p.x < PUCK_R && !(inMouth && p.x < 0f)) {
+            p.x = PUCK_R
+            p.vx = abs(p.vx) * BOUNCE
+            sounds.add(Sfx.WALL)
+        } else if (p.x < 0f) {
+            goal(1)
             return true
+        }
+        if (p.x > W - PUCK_R && !(inMouth && p.x > W)) {
+            p.x = W - PUCK_R
+            p.vx = -abs(p.vx) * BOUNCE
+            sounds.add(Sfx.WALL)
+        } else if (p.x > W) {
+            goal(0)
+            return true
+        }
+
+        val sp = sqrt(p.vx * p.vx + p.vy * p.vy)
+        if (sp > MAX_SPEED) {
+            p.vx *= MAX_SPEED / sp
+            p.vy *= MAX_SPEED / sp
         }
         return false
     }
 
-    private fun onGoal(scorer: Int) {
-        if (scorer == 1) score1++ else score2++
-        goalFlash = 0.8f
-        goalRight = scorer == 1
-        onEvent?.invoke("goal")
-
-        if (score1 >= winScore || score2 >= winScore) {
-            winner = scorer
-            onEvent?.invoke("win")
-        } else {
-            // الإرسال يكون نحو الفريق الذي استقبل الهدف
-            resetPuck(towardRight = scorer == 1)
+    private fun collide(q: Body) {
+        val p = puck
+        val dx = p.x - q.x
+        val dy = p.y - q.y
+        val minD = p.r + q.r
+        val d2 = dx * dx + dy * dy
+        if (d2 >= minD * minD || d2 < 1e-4f) return
+        val d = sqrt(d2)
+        val nx = dx / d
+        val ny = dy / d
+        p.x = q.x + nx * minD
+        p.y = q.y + ny * minD
+        val vn = (p.vx - q.vx) * nx + (p.vy - q.vy) * ny
+        if (vn < 0f) {
+            val j = -(1f + BOUNCE) * vn
+            p.vx += j * nx
+            p.vy += j * ny
+            sounds.add(Sfx.HIT)
         }
     }
 
-    private fun resetPuck(towardRight: Boolean) {
+    private fun goal(scorer: Int) {
+        score[scorer]++
+        sounds.add(Sfx.GOAL)
+        goalFlash = GOAL_FLASH_TIME
+        flashSide = 1 - scorer
+        if (overtime || score[scorer] >= winGoals) {
+            finish(scorer)
+            return
+        }
+        resetPuck(1 - scorer)   // المستقبِل للهدف يبدأ الإرسال
+    }
+
+    private fun finish(w: Int) {
+        over = true
+        winner = w
+        endIn = END_SOUND_DELAY
         puck.x = W / 2
         puck.y = H / 2
-        puck.vx = if (towardRight) 350f else -350f
-        puck.vy = Random.nextFloat() * 300f - 150f
-        serveTimer = 1.5f
+        puck.vx = 0f
+        puck.vy = 0f
+    }
+
+    private fun predictY(targetX: Float): Float {
+        val p = puck
+        if (p.vx <= 0f) return p.y
+        val t = (targetX - p.x) / p.vx
+        val lo = PUCK_R
+        val span = H - 2 * PUCK_R
+        var v = (p.y + p.vy * t - lo) % (2 * span)
+        if (v < 0f) v += 2 * span
+        if (v > span) v = 2 * span - v
+        return lo + v
+    }
+
+    private fun updateAi(dt: Float) {
+        aiTimer -= dt
+        if (aiTimer <= 0f) {
+            aiTimer = ai.reaction
+            val err = (Random.nextFloat() * 2f - 1f) * ai.error
+            if (puck.vx > 0f) {
+                // القرص قادم نحونا: نتوقع مساره ونقف أمام المرمى
+                aiTargetX = W * 0.82f
+                aiTargetY = predictY(aiTargetX) + err
+            } else if (puck.x > W * 0.5f) {
+                // القرص في نصفنا ومتجه بعيداً: نهاجم
+                aiTargetX = min(W - PADDLE_R, puck.x + 25f)
+                aiTargetY = puck.y + err
+            } else {
+                aiTargetX = W * 0.78f
+                aiTargetY = H / 2
+            }
+        }
+        val q = paddles[1]
+        val dx = aiTargetX - q.x
+        val dy = aiTargetY - q.y
+        val m = sqrt(dx * dx + dy * dy)
+        if (m > 4f) {
+            val k = min(1f, m / 60f) * (ai.speed / PADDLE_SPEED)
+            input[1][0] = dx / m * k
+            input[1][1] = dy / m * k
+        } else {
+            input[1][0] = 0f
+            input[1][1] = 0f
+        }
     }
 }
