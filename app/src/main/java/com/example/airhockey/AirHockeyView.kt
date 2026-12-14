@@ -1,21 +1,27 @@
 package com.example.airhockey
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.ToneGenerator
+import android.speech.tts.TextToSpeech
 import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -31,8 +37,33 @@ private const val SKIP_AFTER = 0.5f
 private const val DEAD = 0.15f
 private const val NAV = 0.6f
 private val GOLD = Color.rgb(255, 213, 79)
+private val FW_COLORS = intArrayOf(
+    Color.rgb(255, 213, 79), Color.rgb(0, 229, 255), Color.rgb(255, 92, 168),
+    Color.rgb(0, 230, 118), Color.WHITE, Color.rgb(255, 145, 0), Color.rgb(179, 136, 255)
+)
 
 private fun wrap(v: Int, n: Int) = ((v % n) + n) % n
+
+/** تغميق أو تفتيح لون بمعامل ضرب. */
+private fun shade(c: Int, f: Float): Int {
+    val r = (Color.red(c) * f).coerceIn(0f, 255f).toInt()
+    val g = (Color.green(c) * f).coerceIn(0f, 255f).toInt()
+    val b = (Color.blue(c) * f).coerceIn(0f, 255f).toInt()
+    return Color.argb(Color.alpha(c), r, g, b)
+}
+
+private fun withAlpha(c: Int, a: Float) =
+    Color.argb((a.coerceIn(0f, 1f) * 255).toInt(), Color.red(c), Color.green(c), Color.blue(c))
+
+/** جسيم للألعاب النارية أو قصاصات الكونفيتي. */
+private class Particle(
+    var x: Float, var y: Float, var vx: Float, var vy: Float,
+    var life: Float, val maxLife: Float, val color: Int, val size: Float,
+    val gravity: Float, val confetti: Boolean
+) {
+    var rot = Random.nextFloat() * 360f
+    val spin = (Random.nextFloat() * 2f - 1f) * 300f
+}
 
 /** تحويل إحداثيات اللوح المنطقية إلى إحداثيات الشاشة. */
 private class Layout(val left: Float, val top: Float, val s: Float, val vertical: Boolean) {
@@ -55,13 +86,20 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
     private val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val logoRect = RectF()
     private val hudRect = RectF()
-    private val sfx = SoundBank()
+    private val sfx = SoundBank(context)
+
+    private var floorBmp: Bitmap? = null
+    private val fx = ArrayList<Particle>()
+    private var celebrateSide = -1
+    private var fwTimer = 0f
+    private var confettiAcc = 0f
+    private var goalBanner = 0f
 
     private var screen = Screen.INTRO
     private var introT = 0f
     private var uiTime = 0f
     private var matchMode = Mode.VS_AI
-    private var engine = Engine(Mode.VS_AI, AI_LEVELS[1], 7, 300f)
+    private var engine = Engine(Mode.VS_AI, AI_LEVELS[1], 7, 300f, false, 22f, 45f)
     private var secondConnected = false
 
     private val keyVec = Array(2) { FloatArray(2) }
@@ -97,6 +135,14 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
                 Settings.paddle2 = wrap(Settings.paddle2 + d, Themes.paddles.size)
                 Settings.save()
             },
+            opt("حجم القرص", { Themes.sizeNames[Settings.puckSize] }) { d ->
+                Settings.puckSize = wrap(Settings.puckSize + d, Themes.sizeNames.size)
+                Settings.save()
+            },
+            opt("حجم المضرب", { Themes.sizeNames[Settings.paddleSize] }) { d ->
+                Settings.paddleSize = wrap(Settings.paddleSize + d, Themes.sizeNames.size)
+                Settings.save()
+            },
             opt("صعوبة الذكاء", { Themes.aiNames[Settings.ai] }) { d ->
                 Settings.ai = wrap(Settings.ai + d, Themes.aiNames.size)
                 Settings.save()
@@ -111,6 +157,10 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             },
             opt("مدة المباراة", { Themes.matchLabels[Settings.timeIdx] }) { d ->
                 Settings.timeIdx = wrap(Settings.timeIdx + d, Themes.matchMinutes.size)
+                Settings.save()
+            },
+            opt("نهاية الوقت", { Themes.endNames[Settings.endRule] }) { d ->
+                Settings.endRule = wrap(Settings.endRule + d, Themes.endNames.size)
                 Settings.save()
             },
             MenuItem({ "رجوع" }, { screen = Screen.MENU })
@@ -263,8 +313,14 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             mode,
             AI_LEVELS[Settings.ai],
             Themes.winOptions[Settings.winIdx],
-            Themes.matchMinutes[Settings.timeIdx] * 60f
+            Themes.matchMinutes[Settings.timeIdx] * 60f,
+            Settings.endRule == 1,
+            Themes.puckRadii[Settings.puckSize],
+            Themes.paddleRadii[Settings.paddleSize]
         )
+        celebrateSide = -1
+        fx.clear()
+        goalBanner = 0f
         screen = Screen.GAME
     }
 
@@ -272,6 +328,9 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
 
     private fun update(dt: Float) {
         uiTime += dt
+        if (goalBanner > 0f) goalBanner -= dt
+        updateCelebration(dt)
+
         when (screen) {
             Screen.INTRO -> {
                 introT += dt
@@ -288,10 +347,109 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
                     if (vertical) e.setInput(i, sy, sx) else e.setInput(i, sx, sy)
                 }
                 e.update(dt)
-                for (s in e.sounds) sfx.play(s)
+                for (s in e.sounds) {
+                    sfx.play(s)
+                    when (s) {
+                        Sfx.GOAL -> goalBanner = 1.6f
+                        Sfx.WIN -> startCelebration(e.winner)
+                        else -> {}
+                    }
+                }
                 e.sounds.clear()
             }
             else -> {}
+        }
+    }
+
+    // ---------- الاحتفال: ألعاب نارية وكونفيتي ----------
+
+    private fun startCelebration(side: Int) {
+        celebrateSide = side
+        fwTimer = 0.2f
+        confettiAcc = 0f
+        fx.clear()
+    }
+
+    private fun sideRange(side: Int): Pair<Float, Float> =
+        if (side == 0) Pair(120f, 900f) else Pair(1020f, 1800f)
+
+    private fun updateCelebration(dt: Float) {
+        if (celebrateSide < 0) return
+        val (x0, x1) = sideRange(celebrateSide)
+
+        fwTimer -= dt
+        if (fwTimer <= 0f) {
+            fwTimer = 0.45f + Random.nextFloat() * 0.6f
+            burst(x0 + Random.nextFloat() * (x1 - x0), 150f + Random.nextFloat() * 420f)
+        }
+
+        confettiAcc += dt * 35f
+        while (confettiAcc >= 1f) {
+            confettiAcc -= 1f
+            if (fx.size < 1000) {
+                fx.add(
+                    Particle(
+                        x0 + Random.nextFloat() * (x1 - x0), -30f,
+                        (Random.nextFloat() - 0.5f) * 80f, 120f + Random.nextFloat() * 140f,
+                        6f, 6f, FW_COLORS[Random.nextInt(FW_COLORS.size)], 10f, 60f, true
+                    )
+                )
+            }
+        }
+
+        val it = fx.iterator()
+        while (it.hasNext()) {
+            val p = it.next()
+            p.vy += p.gravity * dt
+            if (p.confetti) {
+                p.vx += sin(p.life * 3f) * 60f * dt
+            } else {
+                val drag = max(0f, 1f - 1.6f * dt)
+                p.vx *= drag
+                p.vy *= drag
+            }
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.rot += p.spin * dt
+            p.life -= dt
+            if (p.life <= 0f || p.y > LH + 60f) it.remove()
+        }
+    }
+
+    private fun burst(x: Float, y: Float) {
+        val col = FW_COLORS[Random.nextInt(FW_COLORS.size)]
+        val twoPi = 2f * PI.toFloat()
+        repeat(44) {
+            val a = Random.nextFloat() * twoPi
+            val sp = 140f + Random.nextFloat() * 300f
+            val life = 1.2f + Random.nextFloat() * 0.7f
+            fx.add(
+                Particle(
+                    x, y, cos(a) * sp, sin(a) * sp, life, life, col,
+                    4f + Random.nextFloat() * 3f, 150f, false
+                )
+            )
+        }
+    }
+
+    private fun drawFx(c: Canvas) {
+        for (p in fx) {
+            val a = (p.life / p.maxLife).coerceIn(0f, 1f)
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+            if (p.confetti) {
+                paint.color = withAlpha(p.color, min(1f, a * 1.5f))
+                c.save()
+                c.translate(p.x, p.y)
+                c.rotate(p.rot)
+                c.drawRect(-p.size * 0.5f, -p.size * 0.9f, p.size * 0.5f, p.size * 0.9f, paint)
+                c.restore()
+            } else {
+                paint.color = withAlpha(p.color, a * 0.25f)
+                c.drawCircle(p.x, p.y, p.size * 2.4f, paint)
+                paint.color = withAlpha(p.color, a)
+                c.drawCircle(p.x, p.y, p.size * (0.5f + 0.5f * a), paint)
+            }
         }
     }
 
@@ -321,8 +479,8 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             }
             Screen.SETTINGS -> {
                 drawBackground(c)
-                text(c, "الإعدادات", LW / 2, 170f, 90f, Color.WHITE)
-                settingsMenu.draw(c, 600f, 260f, 84f)
+                text(c, "الإعدادات", LW / 2, 120f, 80f, Color.WHITE)
+                settingsMenu.draw(c, 600f, 205f, 66f)
                 drawPreview(c)
             }
             Screen.GAME -> drawGame(c)
@@ -345,13 +503,78 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawCircle(1680f, 160f, 520f, paint)
     }
 
+    /** أرضية صالة الألعاب: parquet خشبي مع إضاءة علوية. تُرسم مرة واحدة وتُخزَّن. */
+    private fun hallFloor(): Bitmap {
+        floorBmp?.let { return it }
+        val bmp = Bitmap.createBitmap(LW.toInt(), LH.toInt(), Bitmap.Config.ARGB_8888)
+        val fc = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        val rnd = Random(11)
+        val tones = intArrayOf(
+            Color.rgb(176, 122, 70), Color.rgb(188, 134, 82),
+            Color.rgb(166, 111, 60), Color.rgb(182, 128, 76), Color.rgb(170, 116, 64)
+        )
+        val plankH = 54f
+        val plankW = 260f
+        var row = 0
+        var y = 0f
+        while (y < LH) {
+            var x = -((row * 97) % 260).toFloat()
+            while (x < LW) {
+                p.style = Paint.Style.FILL
+                p.color = tones[rnd.nextInt(tones.size)]
+                fc.drawRect(x, y, x + plankW, y + plankH, p)
+
+                p.style = Paint.Style.STROKE
+                p.strokeWidth = 2f
+                p.color = Color.argb(50, 70, 40, 18)
+                for (g in 0 until 3) {
+                    val gy = y + 10f + rnd.nextFloat() * (plankH - 20f)
+                    fc.drawLine(x + 14f, gy, x + plankW - 14f, gy + (rnd.nextFloat() - 0.5f) * 3f, p)
+                }
+
+                p.strokeWidth = 3f
+                p.color = Color.argb(210, 74, 46, 24)
+                fc.drawRect(x, y, x + plankW, y + plankH, p)
+                x += plankW
+            }
+            y += plankH
+            row++
+        }
+
+        p.style = Paint.Style.FILL
+        p.shader = RadialGradient(
+            LW / 2, -120f, 1400f,
+            intArrayOf(Color.argb(95, 255, 246, 220), Color.argb(0, 255, 246, 220)),
+            null, Shader.TileMode.CLAMP
+        )
+        fc.drawRect(0f, 0f, LW, LH, p)
+
+        p.shader = RadialGradient(
+            LW / 2, LH / 2, 1250f,
+            intArrayOf(Color.argb(0, 0, 0, 0), Color.argb(180, 0, 0, 0)),
+            floatArrayOf(0.4f, 1f), Shader.TileMode.CLAMP
+        )
+        fc.drawRect(0f, 0f, LW, LH, p)
+        p.shader = null
+
+        floorBmp = bmp
+        return bmp
+    }
+
+    private fun drawHall(c: Canvas) {
+        c.drawBitmap(hallFloor(), 0f, 0f, null)
+    }
+
     private fun dim(c: Canvas, alpha: Int) {
+        paint.shader = null
         paint.style = Paint.Style.FILL
         paint.color = Color.argb(alpha, 0, 0, 0)
         c.drawRect(0f, 0f, LW, LH, paint)
     }
 
     private fun text(c: Canvas, s: String, x: Float, y: Float, size: Float, color: Int, bold: Boolean = true) {
+        paint.shader = null
         paint.style = Paint.Style.FILL
         paint.color = color
         paint.textSize = size
@@ -360,7 +583,7 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawText(s, x, y, paint)
     }
 
-    /** رسم نص متمركز عمودياً حول cy مع تحديد المحاذاة الأفقية. */
+    /** نص متمركز عمودياً حول cy مع تحديد المحاذاة الأفقية. */
     private fun textAligned(
         c: Canvas,
         s: String,
@@ -371,6 +594,7 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         align: Paint.Align = Paint.Align.CENTER,
         bold: Boolean = true
     ) {
+        paint.shader = null
         paint.style = Paint.Style.FILL
         paint.color = color
         paint.textSize = size
@@ -488,6 +712,102 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.restore()
     }
 
+    /** قرص الهوكي بشكل أقرب للواقع: ظل وسُمك وحافة مرتفعة ومركز بارز. */
+    private fun drawPuck(c: Canvas, cx: Float, cy: Float, r: Float, base: Int) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+
+        // ظل على سطح الطاولة
+        paint.color = Color.argb(110, 0, 0, 0)
+        c.drawCircle(cx + r * 0.14f, cy + r * 0.22f, r * 1.02f, paint)
+
+        // سُمك القرص (الجانب السفلي)
+        paint.color = shade(base, 0.45f)
+        c.drawCircle(cx, cy + r * 0.14f, r, paint)
+
+        // وجه القرص بتدرج لوني
+        paint.shader = RadialGradient(
+            cx - r * 0.3f, cy - r * 0.35f, r * 1.5f,
+            intArrayOf(shade(base, 1.3f), base, shade(base, 0.78f)),
+            floatArrayOf(0f, 0.55f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, r, paint)
+        paint.shader = null
+
+        // الحافة المرتفعة
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1.5f, r * 0.09f)
+        paint.color = shade(base, 0.7f)
+        c.drawCircle(cx, cy, r * 0.86f, paint)
+
+        // المركز البارز
+        paint.style = Paint.Style.FILL
+        paint.color = shade(base, 1.12f)
+        c.drawCircle(cx, cy, r * 0.36f, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1f, r * 0.05f)
+        paint.color = shade(base, 0.72f)
+        c.drawCircle(cx, cy, r * 0.36f, paint)
+
+        // لمعة علوية
+        paint.strokeWidth = max(2f, r * 0.1f)
+        paint.color = Color.argb(120, 255, 255, 255)
+        c.drawArc(RectF(cx - r * 0.8f, cy - r * 0.8f, cx + r * 0.8f, cy + r * 0.8f), 200f, 55f, false, paint)
+
+        paint.style = Paint.Style.FILL
+    }
+
+    /** مضرب الهوكي بشكل أقرب للواقع: حوض داخلي وقبة مقبض مضاءة وحافة من اللباد. */
+    private fun drawMallet(c: Canvas, cx: Float, cy: Float, r: Float, base: Int) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+
+        // ظل
+        paint.color = Color.argb(130, 0, 0, 0)
+        c.drawCircle(cx + r * 0.1f, cy + r * 0.18f, r * 1.04f, paint)
+
+        // جسم المضرب بتدرج
+        paint.shader = RadialGradient(
+            cx - r * 0.25f, cy - r * 0.3f, r * 1.5f,
+            intArrayOf(shade(base, 1.25f), base, shade(base, 0.7f)),
+            floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, r, paint)
+
+        // التجويف الداخلي
+        paint.shader = RadialGradient(
+            cx, cy, r * 0.8f,
+            intArrayOf(shade(base, 0.85f), shade(base, 0.55f)),
+            null, Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, r * 0.8f, paint)
+
+        // قبة المقبض
+        paint.shader = RadialGradient(
+            cx - r * 0.18f, cy - r * 0.22f, r * 0.5f,
+            intArrayOf(shade(base, 1.4f), base, shade(base, 0.55f)),
+            floatArrayOf(0f, 0.6f, 1f), Shader.TileMode.CLAMP
+        )
+        c.drawCircle(cx, cy, r * 0.42f, paint)
+        paint.shader = null
+
+        // لمعة على القبة
+        paint.color = Color.argb(150, 255, 255, 255)
+        c.drawCircle(cx - r * 0.16f, cy - r * 0.2f, r * 0.1f, paint)
+
+        // حدود القبة وحافة اللباد الأخضر
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = max(1f, r * 0.03f)
+        paint.color = shade(base, 0.5f)
+        c.drawCircle(cx, cy, r * 0.42f, paint)
+
+        paint.strokeWidth = max(1.5f, r * 0.07f)
+        paint.color = Color.argb(200, 20, 90, 40)
+        c.drawCircle(cx, cy, r * 0.98f, paint)
+
+        paint.style = Paint.Style.FILL
+    }
+
     private fun drawIntro(c: Canvas) {
         drawBackground(c)
         val logoCx = LW / 2
@@ -510,7 +830,7 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
                 paint.color = Color.argb(75 - i * 12, 0, 229, 255)
                 c.drawCircle(x - i * 52f * (1f - e * 0.7f), y + i * 24f * (1f - e * 0.7f), r * (1f - i * 0.1f), paint)
             }
-            drawDisc(c, x, y, r, Color.rgb(0, 229, 255))
+            drawPuck(c, x, y, r, Color.rgb(0, 229, 255))
         } else {
             val a = ((introT - 1.9f) / 0.9f).coerceIn(0f, 1f)
             drawModernLogo(c, logoCx, logoCy, logoScale, a, introT, showPuck = true)
@@ -538,11 +858,13 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         else Layout(260f, 180f, 1.4f, false)
 
     private fun drawGame(c: Canvas) {
-        drawBackground(c)
+        drawHall(c)
         val e = engine
         val flash = if (e.goalFlash > 0f) e.flashSide else -1
         drawBoard(c, gameLayout(), listOf(e.paddles[0], e.paddles[1], e.puck), flash)
         drawHud(c)
+
+        if (goalBanner > 0f && !e.over) drawGoalBanner(c)
 
         if (!e.started && matchMode == Mode.VS_FRIEND && !secondConnected) {
             text(c, "بانتظار اللاعب الثاني: وصّل يد تحكم ثانية", LW / 2, 620f, 46f, Color.WHITE)
@@ -553,19 +875,49 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         if (e.over) drawResult(c)
     }
 
-    private fun drawBoard(c: Canvas, L: Layout, bodies: List<Body>, flash: Int) {
-        val board = L.rect(0f, 0f, W, H)
-        paint.style = Paint.Style.FILL
-        paint.color = Themes.tables[Settings.table].color
-        c.drawRoundRect(board, 24f, 24f, paint)
+    /** كلمة GOAL! تكبر ثم تتلاشى بعد الهدف. */
+    private fun drawGoalBanner(c: Canvas) {
+        val t = 1.6f - goalBanner
+        val s = if (t < 0.2f) 1.6f - 0.6f * (t / 0.2f) else 1f
+        val a = (goalBanner / 0.4f).coerceIn(0f, 1f)
+        c.save()
+        c.translate(LW / 2, 330f)
+        c.scale(s, s)
+        textAligned(c, "GOAL!", 7f, 7f, 210f, Color.argb((a * 200).toInt(), 0, 0, 0))
+        textAligned(c, "GOAL!", 0f, 0f, 210f, withAlpha(GOLD, a))
+        c.restore()
+    }
 
+    private fun drawBoard(c: Canvas, L: Layout, bodies: List<Body>, flash: Int) {
+        val table = Themes.tables[Settings.table].color
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+
+        // ظل الطاولة على أرضية الصالة
+        paint.color = Color.argb(120, 0, 0, 0)
+        c.drawRoundRect(L.rect(-34f, -18f, W + 34f, H + 42f), 44f, 44f, paint)
+
+        // حافة الطاولة
+        paint.color = shade(table, 0.55f)
+        c.drawRoundRect(L.rect(-28f, -28f, W + 28f, H + 28f), 36f, 36f, paint)
+
+        // سطح اللعب
+        paint.color = table
+        c.drawRoundRect(L.rect(0f, 0f, W, H), 22f, 22f, paint)
+
+        // خطوط الملعب
         paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 5f
-        paint.color = Color.argb(200, 255, 255, 255)
-        c.drawRoundRect(board, 24f, 24f, paint)
+        paint.strokeWidth = 4f
+        paint.color = Color.argb(170, 255, 255, 255)
+        c.drawRoundRect(L.rect(0f, 0f, W, H), 22f, 22f, paint)
         c.drawLine(L.px(W / 2, 0f), L.py(W / 2, 0f), L.px(W / 2, H), L.py(W / 2, H), paint)
         c.drawCircle(L.px(W / 2, H / 2), L.py(W / 2, H / 2), 110f * L.s, paint)
 
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(170, 255, 255, 255)
+        c.drawCircle(L.px(W / 2, H / 2), L.py(W / 2, H / 2), 7f * L.s, paint)
+
+        // المرميان
         for (side in 0..1) {
             val r = if (side == 0) L.rect(-18f, GOAL_TOP, 0f, GOAL_BOTTOM)
             else L.rect(W, GOAL_TOP, W + 18f, GOAL_BOTTOM)
@@ -580,25 +932,20 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             c.drawRect(r, paint)
         }
 
-        val colors = listOf(
-            Themes.paddles[Settings.paddle1].color,
-            Themes.paddles[Settings.paddle2].color,
-            Themes.pucks[Settings.puck].color
-        )
+        val mallet1 = Themes.paddles[Settings.paddle1].color
+        val mallet2 = Themes.paddles[Settings.paddle2].color
+        val puckColor = Themes.pucks[Settings.puck].color
         for (i in bodies.indices) {
             val b = bodies[i]
-            drawDisc(c, L.px(b.x, b.y), L.py(b.x, b.y), b.r * L.s, colors[i])
+            val cx = L.px(b.x, b.y)
+            val cy = L.py(b.x, b.y)
+            val r = b.r * L.s
+            when (i) {
+                0 -> drawMallet(c, cx, cy, r, mallet1)
+                1 -> drawMallet(c, cx, cy, r, mallet2)
+                else -> drawPuck(c, cx, cy, r, puckColor)
+            }
         }
-    }
-
-    private fun drawDisc(c: Canvas, cx: Float, cy: Float, r: Float, color: Int) {
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(90, 0, 0, 0)
-        c.drawCircle(cx + r * 0.12f, cy + r * 0.18f, r, paint)
-        paint.color = color
-        c.drawCircle(cx, cy, r, paint)
-        paint.color = Color.argb(90, 255, 255, 255)
-        c.drawCircle(cx - r * 0.2f, cy - r * 0.25f, r * 0.45f, paint)
     }
 
     private fun sideName(i: Int): String = if (matchMode == Mode.VS_AI) {
@@ -613,6 +960,7 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
 
         // كبسولة التوقيت في المنتصف
         hudRect.set(830f, 44f, 1090f, 140f)
+        paint.shader = null
         paint.style = Paint.Style.FILL
         paint.color = Color.argb(150, 16, 24, 44)
         c.drawRoundRect(hudRect, 22f, 22f, paint)
@@ -642,19 +990,23 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         val L = if (Settings.vertical) Layout(1240f, 240f, 0.6f, true)
         else Layout(1120f, 360f, 0.6f, false)
         text(c, "معاينة", 1420f, 200f, 44f, Color.WHITE)
+        val pr = Themes.paddleRadii[Settings.paddleSize]
+        val ur = Themes.puckRadii[Settings.puckSize]
         drawBoard(
             c, L,
-            listOf(Body(120f, H / 2, PADDLE_R), Body(W - 120f, H / 2, PADDLE_R), Body(W / 2 - 60f, H / 2, PUCK_R)),
+            listOf(Body(120f, H / 2, pr), Body(W - 120f, H / 2, pr), Body(W / 2 - 60f, H / 2, ur)),
             -1
         )
     }
 
     private fun drawResult(c: Canvas) {
-        dim(c, 170)
+        dim(c, 150)
+        drawFx(c)
         val e = engine
-        text(c, "انتهت المباراة", LW / 2, 420f, 120f, Color.WHITE)
-        text(c, "الفائز: ${sideName(e.winner)}", LW / 2, 530f, 70f, GOLD)
-        text(c, "${e.score[0]} - ${e.score[1]}", LW / 2, 630f, 90f, Color.WHITE)
+        val title = if (e.winner < 0) "تعادل" else "الفائز: ${sideName(e.winner)}"
+        text(c, "انتهت المباراة", LW / 2, 400f, 120f, Color.WHITE)
+        text(c, title, LW / 2, 520f, 74f, GOLD)
+        text(c, "${e.score[0]} - ${e.score[1]}", LW / 2, 630f, 96f, Color.WHITE)
         text(c, "OK: مباراة جديدة   •   BACK: القائمة الرئيسية", LW / 2, 740f, 38f,
             Color.argb(190, 255, 255, 255), false)
     }
@@ -662,9 +1014,9 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
 
 /**
  * الأصوات: صفارات وهتاف مولَّدة برمجياً (بدون ملفات صوتية)،
- * وأصوات ارتطام خفيفة عبر ToneGenerator.
+ * وتعليق صوتي عبر Text-to-Speech، وأصوات ارتطام خفيفة عبر ToneGenerator.
  */
-private class SoundBank {
+private class SoundBank(ctx: Context) {
     private val rate = 22050
     private val tone: ToneGenerator? = try {
         ToneGenerator(AudioManager.STREAM_MUSIC, 80)
@@ -677,13 +1029,36 @@ private class SoundBank {
     )
     private val cheer: AudioTrack? = track(crowd(2.8f))
 
+    @Volatile private var ttsReady = false
+    private val tts: TextToSpeech = TextToSpeech(ctx) { status ->
+        ttsReady = status == TextToSpeech.SUCCESS
+    }
+
     fun play(s: Sfx) {
         when (s) {
             Sfx.START -> playTrack(startWhistle)
             Sfx.END -> playTrack(endWhistle)
-            Sfx.GOAL -> playTrack(cheer)
+            Sfx.GOAL -> {
+                playTrack(cheer)
+                say("Goooal!")
+            }
+            Sfx.WIN -> {
+                playTrack(cheer)
+                say("Victory!")
+            }
             Sfx.HIT -> tone?.startTone(ToneGenerator.TONE_PROP_BEEP, 60)
             Sfx.WALL -> tone?.startTone(ToneGenerator.TONE_PROP_ACK, 40)
+        }
+    }
+
+    private fun say(text: String) {
+        if (!ttsReady) return
+        try {
+            tts.setLanguage(Locale.US)
+            tts.setPitch(1.2f)
+            tts.setSpeechRate(1.1f)
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "commentary")
+        } catch (e: Exception) {
         }
     }
 
@@ -695,6 +1070,11 @@ private class SoundBank {
             }
         }
         tone?.release()
+        try {
+            tts.stop()
+            tts.shutdown()
+        } catch (e: Exception) {
+        }
     }
 
     private fun playTrack(t: AudioTrack?) {
