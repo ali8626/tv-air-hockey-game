@@ -6,21 +6,32 @@ import kotlin.math.min
 import kotlin.math.sqrt
 import kotlin.random.Random
 
-// أبعاد المنطقة المنطقية للوح
+// ---------- أبعاد اللوح ----------
+
 const val W = 1000f
 const val H = 600f
 
 const val GOAL_TOP = H * 0.32f
 const val GOAL_BOTTOM = H * 0.68f
 
-const val MAX_SPEED = 1500f
-const val PADDLE_SPEED = 700f
+// ---------- السرعات والفيزياء ----------
+
+// سقف سرعة القرص، وليس سرعة ثابتة طوال المباراة.
+const val MAX_SPEED = 2000f
+
+// سرعة مضارب اللاعبين.
+const val PADDLE_SPEED = 900f
+
+// معامل الارتداد والاحتكاك دون تغيير.
 const val BOUNCE = 0.9f
 const val FRICTION = 0.12f
 
-const val SERVE_SPEED = 350f
-const val SERVE_DELAY = 1.5f
+// سرعة إطلاق القرص عند البداية وبعد الهدف.
+const val SERVE_SPEED = 500f
 
+// ---------- التوقيت ----------
+
+const val SERVE_DELAY = 1.5f
 const val GOAL_FLASH_TIME = 0.8f
 const val END_SOUND_DELAY = 1.8f
 
@@ -44,10 +55,11 @@ class AiLevel(
     val error: Float
 )
 
+// زيادة سرعة الذكاء الاصطناعي مع إبقاء زمن الاستجابة والخطأ.
 val AI_LEVELS = listOf(
-    AiLevel(330f, 0.40f, 90f),  // سهل
-    AiLevel(480f, 0.20f, 35f),  // متوسط
-    AiLevel(680f, 0.06f, 5f)    // صعب
+    AiLevel(420f, 0.40f, 90f),  // سهل
+    AiLevel(620f, 0.20f, 35f),  // متوسط
+    AiLevel(870f, 0.06f, 5f)    // صعب
 )
 
 class Body(
@@ -205,9 +217,15 @@ class Engine(
 
         if (over) return
 
-        // خطوتان للفيزياء في كل تحديث.
-        for (step in 0 until 2) {
-            if (stepPuck(dt / 2f)) {
+        /*
+         * أربع خطوات للفيزياء لتقليل احتمال تفويت
+         * اصطدام القرص بالمضرب عند السرعات الأعلى.
+         */
+        val steps = 4
+        val stepDt = dt / steps
+
+        for (step in 0 until steps) {
+            if (stepPuck(stepDt)) {
                 break
             }
         }
@@ -284,11 +302,13 @@ class Engine(
         p.x += p.vx * dt
         p.y += p.vy * dt
 
+        // الاحتكاك.
         val damp = max(0f, 1f - FRICTION * dt)
 
         p.vx *= damp
         p.vy *= damp
 
+        // الاصطدام بالمضربين.
         collide(paddles[0])
         collide(paddles[1])
 
@@ -339,7 +359,7 @@ class Engine(
             return true
         }
 
-        // تحديد السرعة القصوى.
+        // تحديد السرعة القصوى للقرص.
         val sp = sqrt(p.vx * p.vx + p.vy * p.vy)
 
         if (sp > MAX_SPEED) {
@@ -367,6 +387,7 @@ class Engine(
         val nx = dx / d
         val ny = dy / d
 
+        // إخراج القرص من التداخل مع المضرب.
         p.x = q.x + nx * minD
         p.y = q.y + ny * minD
 
