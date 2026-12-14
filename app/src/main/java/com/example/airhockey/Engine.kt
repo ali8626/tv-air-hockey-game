@@ -172,19 +172,27 @@ class Engine(
         }
 
         val inMouth = p.y > GOAL_TOP && p.y < GOAL_BOTTOM
-        if (p.x < PUCK_R && !(inMouth && p.x < 0f)) {
+
+        // الجدار الأيسر: يرتد القرص خارج فتحة المرمى فقط
+        if (!inMouth && p.x < PUCK_R) {
             p.x = PUCK_R
             p.vx = abs(p.vx) * BOUNCE
             sounds.add(Sfx.WALL)
-        } else if (p.x < 0f) {
+        }
+        // هدف على الجانب الأيسر: القرص عبر خط المرمى داخل الفتحة
+        if (p.x < 0f) {
             goal(1)
             return true
         }
-        if (p.x > W - PUCK_R && !(inMouth && p.x > W)) {
+
+        // الجدار الأيمن: يرتد القرص خارج فتحة المرمى فقط
+        if (!inMouth && p.x > W - PUCK_R) {
             p.x = W - PUCK_R
             p.vx = -abs(p.vx) * BOUNCE
             sounds.add(Sfx.WALL)
-        } else if (p.x > W) {
+        }
+        // هدف على الجانب الأيمن
+        if (p.x > W) {
             goal(0)
             return true
         }
