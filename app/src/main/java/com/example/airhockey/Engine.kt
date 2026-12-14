@@ -15,15 +15,13 @@ const val MAX_SPEED = 1500f
 const val PADDLE_SPEED = 700f
 const val BOUNCE = 0.9f
 const val FRICTION = 0.12f
-const val PUCK_R = 22f
-const val PADDLE_R = 45f
 const val SERVE_SPEED = 350f
 const val SERVE_DELAY = 1.5f
 const val GOAL_FLASH_TIME = 0.8f
 const val END_SOUND_DELAY = 1.8f
 
 enum class Mode { VS_AI, VS_FRIEND }
-enum class Sfx { START, END, HIT, WALL, GOAL }
+enum class Sfx { START, END, HIT, WALL, GOAL, WIN }
 
 class AiLevel(val speed: Float, val reaction: Float, val error: Float)
 
@@ -41,15 +39,19 @@ class Body(var x: Float, var y: Float, val r: Float) {
 /**
  * منطق اللعبة: الفيزياء، الذكاء الاصطناعي، النقاط، والتوقيت.
  * player 0 يدافع عن المرمى الأيسر (x = 0)، player 1 عن المرمى الأيمن (x = W).
+ * endWithDraw: إذا انتهى الوقت متعادلاً تنتهي المباراة بالتعادل، وإلا تدخل وقتاً إضافياً.
  */
 class Engine(
     val mode: Mode,
     private val ai: AiLevel,
     val winGoals: Int,
-    matchSeconds: Float
+    matchSeconds: Float,
+    private val endWithDraw: Boolean,
+    puckR: Float,
+    paddleR: Float
 ) {
-    val puck = Body(W / 2, H / 2, PUCK_R)
-    val paddles = arrayOf(Body(120f, H / 2, PADDLE_R), Body(W - 120f, H / 2, PADDLE_R))
+    val puck = Body(W / 2, H / 2, puckR)
+    val paddles = arrayOf(Body(120f, H / 2, paddleR), Body(W - 120f, H / 2, paddleR))
     val score = IntArray(2)
     val input = Array(2) { FloatArray(2) }      // اتجاه كل مضرب في إحداثيات اللوح، من -1 إلى 1
     val sounds = ArrayList<Sfx>()               // أحداث صوتية تُقرأ وتُفرغ من واجهة العرض
@@ -58,7 +60,7 @@ class Engine(
     var started = false
     var over = false
     var overtime = false
-    var winner = -1
+    var winner = -1                             // -1 يعني تعادل
     var serveTimer = 0f
     var goalFlash = 0f
     var flashSide = -1                          // جانب المرمى الذي استقبل الهدف
@@ -91,17 +93,17 @@ class Engine(
         }
         if (goalFlash > 0f) goalFlash -= dt
 
-        // تثبيت المضربين في مكانهما لحظة الاحتفال بالهدف أو بعد انتهاء المباراة
+        // تثبيت المضربين لحظة الاحتفال بالهدف أو بعد انتهاء المباراة
         val canMovePaddles = started && !over && goalFlash <= 0f
         if (canMovePaddles) {
             if (mode == Mode.VS_AI) updateAi(dt)
             movePaddle(0, dt)
             movePaddle(1, dt)
         } else {
-            paddles[0].vx = 0f
-            paddles[0].vy = 0f
-            paddles[1].vx = 0f
-            paddles[1].vy = 0f
+            for (p in paddles) {
+                p.vx = 0f
+                p.vy = 0f
+            }
         }
 
         if (!started || over) return
@@ -119,8 +121,11 @@ class Engine(
             timeLeft -= dt
             if (timeLeft <= 0f) {
                 timeLeft = 0f
-                if (score[0] != score[1]) finish(if (score[0] > score[1]) 0 else 1)
-                else overtime = true
+                when {
+                    score[0] != score[1] -> finish(if (score[0] > score[1]) 0 else 1)
+                    endWithDraw -> finish(-1)
+                    else -> overtime = true
+                }
             }
         }
         if (over) return
@@ -169,15 +174,17 @@ class Engine(
         p.vy = input[i][1] * PADDLE_SPEED
         p.x += p.vx * dt
         p.y += p.vy * dt
-        val minX = if (i == 0) PADDLE_R else W / 2 + PADDLE_R
-        val maxX = if (i == 0) W / 2 - PADDLE_R else W - PADDLE_R
+        val r = p.r
+        val minX = if (i == 0) r else W / 2 + r
+        val maxX = if (i == 0) W / 2 - r else W - r
         p.x = p.x.coerceIn(minX, maxX)
-        p.y = p.y.coerceIn(PADDLE_R, H - PADDLE_R)
+        p.y = p.y.coerceIn(r, H - r)
     }
 
     /** يعيد true إذا حدث هدف. */
     private fun stepPuck(dt: Float): Boolean {
         val p = puck
+        val r = p.r
         p.x += p.vx * dt
         p.y += p.vy * dt
         val damp = max(0f, 1f - FRICTION * dt)
@@ -187,13 +194,13 @@ class Engine(
         collide(paddles[0])
         collide(paddles[1])
 
-        if (p.y < PUCK_R) {
-            p.y = PUCK_R
+        if (p.y < r) {
+            p.y = r
             p.vy = abs(p.vy) * BOUNCE
             sounds.add(Sfx.WALL)
         }
-        if (p.y > H - PUCK_R) {
-            p.y = H - PUCK_R
+        if (p.y > H - r) {
+            p.y = H - r
             p.vy = -abs(p.vy) * BOUNCE
             sounds.add(Sfx.WALL)
         }
@@ -201,8 +208,8 @@ class Engine(
         val inMouth = p.y > GOAL_TOP && p.y < GOAL_BOTTOM
 
         // الجدار الأيسر: يرتد القرص خارج فتحة المرمى فقط
-        if (!inMouth && p.x < PUCK_R) {
-            p.x = PUCK_R
+        if (!inMouth && p.x < r) {
+            p.x = r
             p.vx = abs(p.vx) * BOUNCE
             sounds.add(Sfx.WALL)
         }
@@ -213,8 +220,8 @@ class Engine(
         }
 
         // الجدار الأيمن: يرتد القرص خارج فتحة المرمى فقط
-        if (!inMouth && p.x > W - PUCK_R) {
-            p.x = W - PUCK_R
+        if (!inMouth && p.x > W - r) {
+            p.x = W - r
             p.vx = -abs(p.vx) * BOUNCE
             sounds.add(Sfx.WALL)
         }
@@ -269,6 +276,7 @@ class Engine(
         over = true
         winner = w
         endIn = END_SOUND_DELAY
+        if (w >= 0) sounds.add(Sfx.WIN)
         resetPaddles()
         puck.x = W / 2
         puck.y = H / 2
@@ -280,8 +288,8 @@ class Engine(
         val p = puck
         if (p.vx <= 0f) return p.y
         val t = (targetX - p.x) / p.vx
-        val lo = PUCK_R
-        val span = H - 2 * PUCK_R
+        val lo = p.r
+        val span = H - 2 * p.r
         var v = (p.y + p.vy * t - lo) % (2 * span)
         if (v < 0f) v += 2 * span
         if (v > span) v = 2 * span - v
@@ -301,7 +309,7 @@ class Engine(
                     aiTargetX = W * 0.82f
                     aiTargetY = predictY(aiTargetX) + err
                 } else if (puck.x > W * 0.5f) {
-                    aiTargetX = min(W - PADDLE_R, puck.x + 25f)
+                    aiTargetX = min(W - paddles[1].r, puck.x + 25f)
                     aiTargetY = puck.y + err
                 } else {
                     aiTargetX = W * 0.78f
