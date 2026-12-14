@@ -27,7 +27,6 @@ enum class Screen { INTRO, MENU, SETTINGS, GAME, PAUSE }
 private const val LW = 1920f
 private const val LH = 1080f
 private const val INTRO_TIME = 4.5f
-private const val TITLE_AT = 2.5f
 private const val SKIP_AFTER = 0.5f
 private const val DEAD = 0.15f
 private const val NAV = 0.6f
@@ -53,10 +52,13 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
 
     private val lock = Any()
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val logoPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val logoRect = RectF()
     private val sfx = SoundBank()
 
     private var screen = Screen.INTRO
     private var introT = 0f
+    private var uiTime = 0f
     private var matchMode = Mode.VS_AI
     private var engine = Engine(Mode.VS_AI, AI_LEVELS[1], 7, 300f)
     private var secondConnected = false
@@ -268,6 +270,7 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
     // ---------- المنطق (يعمل داخل lock) ----------
 
     private fun update(dt: Float) {
+        uiTime += dt
         when (screen) {
             Screen.INTRO -> {
                 introT += dt
@@ -281,7 +284,6 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
                     if (i == 1 && matchMode == Mode.VS_AI) continue
                     val sx = (keyVec[i][0] + stickVec[i][0]).coerceIn(-1f, 1f)
                     val sy = (keyVec[i][1] + stickVec[i][1]).coerceIn(-1f, 1f)
-                    // في الوضع العمودي: الشاشة يمين/يسار تقابل محور y للوح، وأعلى/أسفل تقابل محور x
                     if (vertical) e.setInput(i, sy, sx) else e.setInput(i, sx, sy)
                 }
                 e.update(dt)
@@ -313,8 +315,8 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
             Screen.INTRO -> drawIntro(c)
             Screen.MENU -> {
                 drawBackground(c)
-                text(c, "AIR HOCKEY", LW / 2, 300f, 120f, Color.WHITE)
-                mainMenu.draw(c, LW / 2, 470f, 100f)
+                drawModernLogo(c, LW / 2, 235f, 0.95f, 1f, uiTime)
+                mainMenu.draw(c, LW / 2, 515f, 96f)
             }
             Screen.SETTINGS -> {
                 drawBackground(c)
@@ -334,7 +336,12 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
     }
 
     private fun drawBackground(c: Canvas) {
-        c.drawColor(Color.rgb(10, 14, 26))
+        c.drawColor(Color.rgb(8, 13, 26))
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(18, 0, 229, 255)
+        c.drawCircle(240f, 920f, 520f, paint)
+        paint.color = Color.argb(16, 255, 46, 99)
+        c.drawCircle(1680f, 160f, 520f, paint)
     }
 
     private fun dim(c: Canvas, alpha: Int) {
@@ -352,28 +359,164 @@ class AirHockeyView(context: Context, private val onExit: () -> Unit) :
         c.drawText(s, x, y, paint)
     }
 
+    /** رسم الشعار العصري المتوهج (الأيقونة + النص النيون). */
+    private fun drawModernLogo(c: Canvas, cx: Float, cy: Float, scale: Float, alpha: Float, t: Float, showPuck: Boolean = true) {
+        val a = alpha.coerceIn(0f, 1f)
+        if (a <= 0f) return
+        val pulse = 0.85f + 0.15f * sin(t * 3.2f)
+
+        c.save()
+        c.translate(cx, cy)
+        c.scale(scale, scale)
+
+        val ex = -250f
+        val ey = 0f
+
+        // هالة خلفية متوهجة للشعار
+        logoPaint.style = Paint.Style.FILL
+        logoPaint.color = Color.argb((28 * a * pulse).toInt(), 0, 229, 255)
+        c.drawCircle(ex - 25f, ey + 20f, 135f, logoPaint)
+        logoPaint.color = Color.argb((24 * a * pulse).toInt(), 255, 46, 99)
+        c.drawCircle(ex + 30f, ey - 20f, 135f, logoPaint)
+
+        // الحلقة المزدوجة (سماوي + وردي نيون)
+        logoRect.set(ex - 104f, ey - 104f, ex + 104f, ey + 104f)
+        logoPaint.style = Paint.Style.STROKE
+        logoPaint.strokeCap = Paint.Cap.ROUND
+        logoPaint.strokeWidth = 22f
+        logoPaint.color = Color.argb((45 * a * pulse).toInt(), 0, 229, 255)
+        c.drawArc(logoRect, 0f, 360f, false, logoPaint)
+
+        logoPaint.strokeWidth = 11f
+        logoPaint.color = Color.argb((255 * a).toInt(), 0, 229, 255)
+        c.drawArc(logoRect, 68f, 176f, false, logoPaint)
+
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 46, 99)
+        c.drawArc(logoRect, 248f, 176f, false, logoPaint)
+
+        if (showPuck) {
+            // ذيل سرعة القرص
+            logoPaint.strokeWidth = 36f
+            logoPaint.color = Color.argb((65 * a).toInt(), 0, 229, 255)
+            c.drawLine(ex - 98f, ey + 74f, ex - 36f, ey + 18f, logoPaint)
+
+            logoPaint.strokeWidth = 14f
+            logoPaint.color = Color.argb((160 * a).toInt(), 0, 229, 255)
+            c.drawLine(ex - 84f, ey + 86f, ex - 32f, ey + 36f, logoPaint)
+            c.drawLine(ex - 102f, ey + 52f, ex - 52f, ey + 4f, logoPaint)
+
+            // القرص النيون
+            val px = ex - 36f
+            val py = ey + 20f
+            logoPaint.style = Paint.Style.FILL
+            logoPaint.color = Color.argb((70 * a).toInt(), 0, 229, 255)
+            c.drawCircle(px, py, 44f, logoPaint)
+            logoPaint.color = Color.argb((255 * a).toInt(), 11, 19, 43)
+            c.drawCircle(px, py, 34f, logoPaint)
+            logoPaint.style = Paint.Style.STROKE
+            logoPaint.strokeWidth = 9f
+            logoPaint.color = Color.argb((255 * a).toInt(), 0, 229, 255)
+            c.drawCircle(px, py, 34f, logoPaint)
+            logoPaint.style = Paint.Style.FILL
+            logoPaint.color = Color.argb((255 * a).toInt(), 0, 229, 255)
+            c.drawCircle(px, py, 13f, logoPaint)
+        }
+
+        // المضرب الوردي العصري
+        val mx = ex + 36f
+        val my = ey - 42f
+        logoPaint.style = Paint.Style.FILL
+        logoPaint.color = Color.argb((70 * a).toInt(), 255, 46, 99)
+        c.drawCircle(mx, my, 60f, logoPaint)
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 46, 99)
+        c.drawCircle(mx, my, 47f, logoPaint)
+        logoPaint.color = Color.argb((255 * a).toInt(), 128, 15, 47)
+        c.drawCircle(mx, my, 31f, logoPaint)
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 255, 255)
+        c.drawCircle(mx, my, 16f, logoPaint)
+
+        // شرارات الاصطدام
+        logoPaint.style = Paint.Style.STROKE
+        logoPaint.strokeCap = Paint.Cap.ROUND
+        logoPaint.strokeWidth = 8f
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 213, 79)
+        c.drawLine(ex - 18f, ey - 26f, ex - 38f, ey - 46f, logoPaint)
+        c.drawLine(ex + 12f, ey + 8f, ex + 32f, ey + 28f, logoPaint)
+
+        // النص العصري AIR HOCKEY
+        val tx = -95f
+        logoPaint.style = Paint.Style.FILL
+        logoPaint.textAlign = Paint.Align.LEFT
+        logoPaint.typeface = Typeface.DEFAULT_BOLD
+
+        logoPaint.letterSpacing = 0.08f
+        logoPaint.textSize = 118f
+        logoPaint.color = Color.argb((55 * a * pulse).toInt(), 0, 229, 255)
+        c.drawText("AIR", tx + 4f, -8f, logoPaint)
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 255, 255)
+        c.drawText("AIR", tx, -12f, logoPaint)
+
+        logoPaint.letterSpacing = 0.14f
+        logoPaint.textSize = 78f
+        logoPaint.color = Color.argb((60 * a * pulse).toInt(), 0, 229, 255)
+        c.drawText("HOCKEY", tx + 3f, 72f, logoPaint)
+        logoPaint.color = Color.argb((255 * a).toInt(), 0, 229, 255)
+        c.drawText("HOCKEY", tx, 68f, logoPaint)
+        logoPaint.letterSpacing = 0f
+
+        // خط السرعة السفلي
+        logoPaint.style = Paint.Style.STROKE
+        logoPaint.strokeWidth = 9f
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 46, 99)
+        c.drawLine(tx, 96f, tx + 320f, 96f, logoPaint)
+        logoPaint.color = Color.argb((255 * a).toInt(), 255, 213, 79)
+        c.drawLine(tx + 348f, 96f, tx + 392f, 96f, logoPaint)
+
+        c.restore()
+    }
+
     private fun drawIntro(c: Canvas) {
         drawBackground(c)
-        val p = (introT / 2.2f).coerceIn(0f, 1f)
-        val e = 1f - (1f - p) * (1f - p) * (1f - p)   // easeOutCubic
-        val x = -150f + (960f + 150f) * e
-        val y = 900f + (400f - 900f) * e
+        val logoCx = LW / 2
+        val logoCy = 440f
+        val logoScale = 1.18f
 
-        for (i in 1..4) {
-            paint.style = Paint.Style.FILL
-            paint.color = Color.argb(60 - i * 12, 255, 255, 255)
-            c.drawCircle(x - i * 55f * (1f - e), y + i * 12f * (1f - e), 70f - i * 8f, paint)
-        }
-        drawDisc(c, x, y, 70f, Themes.pucks[Settings.puck].color)
+        // موقع القرص النهائي داخل الشعار
+        val targetX = logoCx + (-250f - 36f) * logoScale
+        val targetY = logoCy + 20f * logoScale
 
-        if (introT > TITLE_AT) {
-            val a = ((introT - TITLE_AT) / 1.2f).coerceIn(0f, 1f)
-            text(c, "AIR HOCKEY", LW / 2, 700f, 170f, Color.argb((a * 255).toInt(), 255, 255, 255))
-            text(c, "Google TV", LW / 2, 800f, 46f, Color.argb((a * 255).toInt(), 0, 229, 255), false)
+        val p = (introT / 1.9f).coerceIn(0f, 1f)
+        val e = 1f - (1f - p) * (1f - p) * (1f - p)
+
+        if (introT < 1.9f) {
+            val x = -150f + (targetX + 150f) * e
+            val y = 940f + (targetY - 940f) * e
+            val r = 72f + (34f * logoScale - 72f) * e
+
+            for (i in 1..5) {
+                paint.style = Paint.Style.FILL
+                paint.color = Color.argb(75 - i * 12, 0, 229, 255)
+                c.drawCircle(x - i * 52f * (1f - e * 0.7f), y + i * 24f * (1f - e * 0.7f), r * (1f - i * 0.1f), paint)
+            }
+            drawDisc(c, x, y, r, Color.rgb(0, 229, 255))
+        } else {
+            val a = ((introT - 1.9f) / 0.9f).coerceIn(0f, 1f)
+            drawModernLogo(c, logoCx, logoCy, logoScale, a, introT, showPuck = true)
+
+            if (introT < 2.5f) {
+                val flash = 1f - (introT - 1.9f) / 0.6f
+                paint.style = Paint.Style.FILL
+                paint.color = Color.argb((flash * 120).toInt(), 0, 229, 255)
+                c.drawCircle(targetX, targetY, 180f * (1.3f - flash * 0.5f), paint)
+            }
+
+            text(c, "GOOGLE TV EDITION", LW / 2, 690f, 38f,
+                Color.argb((a * 210).toInt(), 200, 225, 255), false)
         }
+
         if (introT > SKIP_AFTER) {
             val blink = 0.5f + 0.5f * sin(introT * 4f)
-            text(c, "اضغط أي زر للمتابعة", LW / 2, 1000f, 34f,
+            text(c, "اضغط أي زر للمتابعة", LW / 2, 980f, 34f,
                 Color.argb((blink * 200).toInt(), 255, 255, 255), false)
         }
     }
