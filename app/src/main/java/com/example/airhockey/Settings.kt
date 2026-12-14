@@ -19,10 +19,11 @@ object Themes {
     )
     val pucks = listOf(
         theme("أسود", "#1A1A1A"),
+        theme("وردي", "#FF5CA8"),
         theme("أبيض", "#F5F5F5"),
         theme("ذهبي", "#FFD54F"),
         theme("أخضر نيون", "#00E676"),
-        theme("وردي", "#FF4081")
+        theme("سماوي نيون", "#00E5FF")
     )
     val paddles = listOf(
         theme("أحمر", "#FF5252"),
@@ -30,7 +31,8 @@ object Themes {
         theme("برتقالي", "#FF9100"),
         theme("أصفر", "#FFEA00"),
         theme("أبيض", "#FFFFFF"),
-        theme("بنفسجي", "#B388FF")
+        theme("بنفسجي", "#B388FF"),
+        theme("وردي", "#FF5CA8")
     )
     val aiNames = listOf("سهل", "متوسط", "صعب")
     val winOptions = listOf(3, 5, 7, 10)
@@ -54,13 +56,13 @@ object Settings {
     fun init(ctx: Context) {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = p
-        table = p.getInt("table", 0)
-        puck = p.getInt("puck", 0)
-        paddle1 = p.getInt("paddle1", 0)
-        paddle2 = p.getInt("paddle2", 1)
-        ai = p.getInt("ai", 1)
-        winIdx = p.getInt("winIdx", 2)
-        timeIdx = p.getInt("timeIdx", 0)
+        table = p.getInt("table", 0).coerceIn(0, Themes.tables.lastIndex)
+        puck = p.getInt("puck", 0).coerceIn(0, Themes.pucks.lastIndex)
+        paddle1 = p.getInt("paddle1", 0).coerceIn(0, Themes.paddles.lastIndex)
+        paddle2 = p.getInt("paddle2", 1).coerceIn(0, Themes.paddles.lastIndex)
+        ai = p.getInt("ai", 1).coerceIn(0, Themes.aiNames.lastIndex)
+        winIdx = p.getInt("winIdx", 2).coerceIn(0, Themes.winOptions.lastIndex)
+        timeIdx = p.getInt("timeIdx", 0).coerceIn(0, Themes.matchMinutes.lastIndex)
         vertical = p.getBoolean("vertical", false)
     }
 
