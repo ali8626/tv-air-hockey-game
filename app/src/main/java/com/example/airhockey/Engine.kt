@@ -14,20 +14,22 @@ const val H = 600f
 const val GOAL_TOP = H * 0.32f
 const val GOAL_BOTTOM = H * 0.68f
 
-// ---------- السرعات والفيزياء ----------
+// ---------- سرعات الحركة ----------
 
-// سقف سرعة القرص، وليس سرعة ثابتة طوال المباراة.
-const val MAX_SPEED = 2000f
+// إعادة السرعات الأصلية مع الاحتفاظ بتحسينات الرسم.
+
+// الحد الأقصى لسرعة القرص.
+const val MAX_SPEED = 1500f
 
 // سرعة مضارب اللاعبين.
-const val PADDLE_SPEED = 900f
+const val PADDLE_SPEED = 700f
 
-// معامل الارتداد والاحتكاك دون تغيير.
+// سرعة إرسال القرص عند البداية وبعد الهدف.
+const val SERVE_SPEED = 350f
+
+// الارتداد والاحتكاك دون تغيير.
 const val BOUNCE = 0.9f
 const val FRICTION = 0.12f
-
-// سرعة إطلاق القرص عند البداية وبعد الهدف.
-const val SERVE_SPEED = 500f
 
 // ---------- التوقيت ----------
 
@@ -55,11 +57,11 @@ class AiLevel(
     val error: Float
 )
 
-// زيادة سرعة الذكاء الاصطناعي مع إبقاء زمن الاستجابة والخطأ.
+// سرعات الذكاء الاصطناعي الأصلية.
 val AI_LEVELS = listOf(
-    AiLevel(420f, 0.40f, 90f),  // سهل
-    AiLevel(620f, 0.20f, 35f),  // متوسط
-    AiLevel(870f, 0.06f, 5f)    // صعب
+    AiLevel(330f, 0.40f, 90f),  // سهل
+    AiLevel(480f, 0.20f, 35f),  // متوسط
+    AiLevel(680f, 0.06f, 5f)    // صعب
 )
 
 class Body(
@@ -74,15 +76,11 @@ class Body(
 /**
  * منطق اللعبة: الفيزياء والذكاء الاصطناعي والنقاط والتوقيت.
  *
- * اللاعب 0 يدافع عن المرمى الأيسر عند x = 0.
- * اللاعب 1 يدافع عن المرمى الأيمن عند x = W.
- *
- * endWithDraw:
- * إذا انتهى الوقت متعادلاً، تنتهي المباراة بالتعادل
- * عندما تكون القيمة true، وإلا تدخل وقتاً إضافياً.
+ * اللاعب 0 يدافع عن المرمى الأيسر.
+ * اللاعب 1 يدافع عن المرمى الأيمن.
  *
  * المحرك يرسل أحداث الصوت فقط.
- * تشغيل الأصوات الفعلية يتم داخل AirHockeyView.kt.
+ * تشغيل صوت الشباك وبقية الأصوات يتم داخل AirHockeyView.kt.
  */
 class Engine(
     val mode: Mode,
@@ -102,10 +100,10 @@ class Engine(
 
     val score = IntArray(2)
 
-    // اتجاه كل مضرب في إحداثيات اللوح، من -1 إلى 1.
+    // اتجاه كل مضرب، من -1 إلى 1.
     val input = Array(2) { FloatArray(2) }
 
-    // أحداث صوتية تُقرأ وتُفرغ من واجهة العرض.
+    // أحداث تقرؤها واجهة اللعبة ثم تفرغها.
     val sounds = ArrayList<Sfx>()
 
     var timeLeft = matchSeconds
@@ -158,7 +156,7 @@ class Engine(
             goalFlash -= dt
         }
 
-        // تثبيت المضربين خلال وميض الهدف أو بعد انتهاء المباراة.
+        // تثبيت المضربين خلال وميض الهدف وبعد انتهاء المباراة.
         val canMovePaddles =
             started && !over && goalFlash <= 0f
 
@@ -178,7 +176,7 @@ class Engine(
 
         if (!started || over) return
 
-        // الانتظار قبل إرسال القرص.
+        // انتظار الإرسال.
         if (serveTimer > 0f) {
             serveTimer -= dt
 
@@ -217,10 +215,7 @@ class Engine(
 
         if (over) return
 
-        /*
-         * أربع خطوات للفيزياء لتقليل احتمال تفويت
-         * اصطدام القرص بالمضرب عند السرعات الأعلى.
-         */
+        // الاحتفاظ بأربع خطوات لتحسين دقة اصطدام القرص.
         val steps = 4
         val stepDt = dt / steps
 
@@ -231,7 +226,7 @@ class Engine(
         }
     }
 
-    /** إرجاع اللاعبين إلى موقع البداية الأصلي. */
+    /** إعادة المضربين إلى موقع البداية. */
     private fun resetPaddles() {
         paddles[0].x = 120f
         paddles[0].y = H / 2
@@ -308,7 +303,6 @@ class Engine(
         p.vx *= damp
         p.vy *= damp
 
-        // الاصطدام بالمضربين.
         collide(paddles[0])
         collide(paddles[1])
 
@@ -331,7 +325,7 @@ class Engine(
         val inMouth =
             p.y > GOAL_TOP && p.y < GOAL_BOTTOM
 
-        // الجدار الأيسر: يرتد القرص خارج فتحة المرمى فقط.
+        // الجدار الأيسر خارج فتحة المرمى.
         if (!inMouth && p.x < r) {
             p.x = r
             p.vx = abs(p.vx) * BOUNCE
@@ -345,7 +339,7 @@ class Engine(
             return true
         }
 
-        // الجدار الأيمن: يرتد القرص خارج فتحة المرمى فقط.
+        // الجدار الأيمن خارج فتحة المرمى.
         if (!inMouth && p.x > W - r) {
             p.x = W - r
             p.vx = -abs(p.vx) * BOUNCE
@@ -359,12 +353,12 @@ class Engine(
             return true
         }
 
-        // تحديد السرعة القصوى للقرص.
-        val sp = sqrt(p.vx * p.vx + p.vy * p.vy)
+        // الحد الأقصى لسرعة القرص.
+        val speed = sqrt(p.vx * p.vx + p.vy * p.vy)
 
-        if (sp > MAX_SPEED) {
-            p.vx *= MAX_SPEED / sp
-            p.vy *= MAX_SPEED / sp
+        if (speed > MAX_SPEED) {
+            p.vx *= MAX_SPEED / speed
+            p.vy *= MAX_SPEED / speed
         }
 
         return false
@@ -376,30 +370,34 @@ class Engine(
         val dx = p.x - q.x
         val dy = p.y - q.y
 
-        val minD = p.r + q.r
-        val d2 = dx * dx + dy * dy
+        val minDistance = p.r + q.r
+        val distanceSquared = dx * dx + dy * dy
 
-        if (d2 >= minD * minD || d2 < 1e-4f) {
+        if (
+            distanceSquared >= minDistance * minDistance ||
+            distanceSquared < 1e-4f
+        ) {
             return
         }
 
-        val d = sqrt(d2)
-        val nx = dx / d
-        val ny = dy / d
+        val distance = sqrt(distanceSquared)
+        val nx = dx / distance
+        val ny = dy / distance
 
-        // إخراج القرص من التداخل مع المضرب.
-        p.x = q.x + nx * minD
-        p.y = q.y + ny * minD
+        // إزالة التداخل بين القرص والمضرب.
+        p.x = q.x + nx * minDistance
+        p.y = q.y + ny * minDistance
 
-        val vn =
+        val normalVelocity =
             (p.vx - q.vx) * nx +
                 (p.vy - q.vy) * ny
 
-        if (vn < 0f) {
-            val j = -(1f + BOUNCE) * vn
+        if (normalVelocity < 0f) {
+            val impulse =
+                -(1f + BOUNCE) * normalVelocity
 
-            p.vx += j * nx
-            p.vy += j * ny
+            p.vx += impulse * nx
+            p.vy += impulse * ny
 
             sounds.add(Sfx.HIT)
         }
@@ -408,7 +406,7 @@ class Engine(
     private fun goal(scorer: Int) {
         score[scorer]++
 
-        // تستقبل الواجهة هذا الحدث لتشغيل صوت الشباك.
+        // تستقبل الواجهة الحدث وتشغّل صوت الشباك.
         sounds.add(Sfx.GOAL)
 
         goalFlash = GOAL_FLASH_TIME
@@ -419,7 +417,6 @@ class Engine(
             return
         }
 
-        // المستقبِل للهدف يبدأ الإرسال ويعود اللاعبان لمكانهما.
         resetPuck(1 - scorer)
     }
 
@@ -476,18 +473,19 @@ class Engine(
             if (aiTimer <= 0f) {
                 aiTimer = ai.reaction
 
-                val err =
+                val error =
                     (Random.nextFloat() * 2f - 1f) * ai.error
 
                 if (puck.vx > 0f) {
                     aiTargetX = W * 0.82f
-                    aiTargetY = predictY(aiTargetX) + err
+                    aiTargetY = predictY(aiTargetX) + error
                 } else if (puck.x > W * 0.5f) {
                     aiTargetX = min(
                         W - paddles[1].r,
                         puck.x + 25f
                     )
-                    aiTargetY = puck.y + err
+
+                    aiTargetY = puck.y + error
                 } else {
                     aiTargetX = W * 0.78f
                     aiTargetY = H / 2
@@ -499,15 +497,15 @@ class Engine(
 
         val dx = aiTargetX - q.x
         val dy = aiTargetY - q.y
-        val m = sqrt(dx * dx + dy * dy)
+        val distance = sqrt(dx * dx + dy * dy)
 
-        if (m > 4f) {
-            val k =
-                min(1f, m / 60f) *
+        if (distance > 4f) {
+            val strength =
+                min(1f, distance / 60f) *
                     (ai.speed / PADDLE_SPEED)
 
-            input[1][0] = dx / m * k
-            input[1][1] = dy / m * k
+            input[1][0] = dx / distance * strength
+            input[1][1] = dy / distance * strength
         } else {
             input[1][0] = 0f
             input[1][1] = 0f
