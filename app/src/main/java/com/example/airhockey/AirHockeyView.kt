@@ -343,17 +343,17 @@ class AirHockeyView(
     // ---------- قائمة اللغة ----------
 
     private val languageMenu = Menu(
-        listOf(
-            MenuItem(
-                { "اللغة العربية" },
-                { chooseLanguage(UiLanguage.ARABIC) }
-            ),
-            MenuItem(
-                { "English Language" },
-                { chooseLanguage(UiLanguage.ENGLISH) }
-            )
+    listOf(
+        MenuItem(
+            { "اللغة العربية" },
+            { chooseLanguage(UiLanguage.ARABIC) }
+        ),
+        MenuItem(
+            { "English Language" },
+            { chooseLanguage(UiLanguage.ENGLISH) }
         )
     )
+)
 
     // ---------- القائمة الرئيسية ----------
 
