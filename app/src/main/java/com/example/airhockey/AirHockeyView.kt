@@ -73,6 +73,8 @@ private val GOLD = Color.rgb(255, 213, 79)
 private val CYAN = Color.rgb(0, 229, 255)
 private val RED = Color.rgb(255, 82, 112)
 
+// ---------- ترجمة أسماء الألوان ----------
+
 private val EN_COLOR_NAMES = mapOf(
     "أبيض" to "White",
     "ابيض" to "White",
@@ -97,6 +99,8 @@ private val EN_COLOR_NAMES = mapOf(
     "سماوي" to "Cyan",
     "فيروزي" to "Turquoise",
     "كحلي" to "Navy",
+    "خشبي" to "Wood",
+
     "أزرق فاتح" to "Light blue",
     "أزرق داكن" to "Dark blue",
     "أزرق غامق" to "Dark blue",
@@ -108,11 +112,23 @@ private val EN_COLOR_NAMES = mapOf(
     "رمادي غامق" to "Dark gray",
     "أحمر داكن" to "Dark red",
     "أحمر غامق" to "Dark red",
+
     "أزرق نيون" to "Neon blue",
     "أزرق نيوني" to "Neon blue",
     "أخضر نيون" to "Neon green",
     "أخضر نيوني" to "Neon green",
-    "وردي نيون" to "Neon pink"
+    "وردي نيون" to "Neon pink",
+    "سماوي نيون" to "Neon cyan",
+
+    // الألوان الجديدة.
+    "عنابي" to "Burgundy",
+    "زيتوني" to "Olive",
+    "بترولي" to "Petrol blue",
+    "نحاسي" to "Copper",
+    "بنفسجي داكن" to "Deep purple",
+    "بيج" to "Beige",
+    "مرجاني" to "Coral",
+    "زمردي" to "Emerald"
 )
 
 private fun wrap(v: Int, n: Int): Int =
@@ -270,14 +286,15 @@ class AirHockeyView(
 
     private var matchMode = Mode.VS_AI
 
+    // استخدام القيم الحالية من Settings.
     private var engine = Engine(
         Mode.VS_AI,
-        AI_LEVELS[1],
-        7,
-        300f,
-        false,
-        22f,
-        45f
+        AI_LEVELS[Settings.ai],
+        Themes.winOptions[Settings.winIdx],
+        Themes.matchMinutes[Settings.timeIdx] * 60f,
+        Settings.endRule == 1,
+        Themes.puckRadii[Settings.puckSize],
+        Themes.paddleRadii[Settings.paddleSize]
     )
 
     private var secondConnected = false
@@ -623,6 +640,7 @@ class AirHockeyView(
 
         return when (arabicName.trim()) {
             "صغير", "صغيرة" -> "Small"
+            "عادي", "عادية" -> "Normal"
             "متوسط", "متوسطة" -> "Medium"
             "كبير", "كبيرة" -> "Large"
 
@@ -802,6 +820,7 @@ class AirHockeyView(
                     update(dt)
                 }
 
+                // تشغيل الأصوات خارج قفل المدخلات.
                 for (i in pendingSounds.indices) {
                     audio.play(pendingSounds[i])
                 }
@@ -1417,7 +1436,7 @@ class AirHockeyView(
     private fun drawLanguageSelection(c: Canvas) {
         drawBackground(c)
 
-        // الخيارات فقط، بدون عناوين أو تعليمات أعلى وأسفل الشاشة.
+        // الخيارات فقط، بدون عناوين أو تعليمات.
         languageMenu.draw(c, LW / 2, 540f, 125f)
     }
 
@@ -1487,7 +1506,7 @@ class AirHockeyView(
             accent = RED
         )
 
-        // لا توجد تعليمات أزرار أسفل نافذة الخروج.
+        // لا توجد تعليمات أزرار أسفل النافذة.
     }
 
     private fun drawExitButton(
@@ -1925,6 +1944,7 @@ class AirHockeyView(
         paint.shader = null
         paint.style = Paint.Style.FILL
 
+        // الظل.
         paint.color = Color.argb(110, 0, 0, 0)
         c.drawCircle(
             cx + r * 0.14f,
@@ -1933,9 +1953,11 @@ class AirHockeyView(
             paint
         )
 
+        // سُمك القرص.
         paint.color = shade(base, 0.45f)
         c.drawCircle(cx, cy + r * 0.14f, r, paint)
 
+        // الوجه.
         paint.color = Color.WHITE
         paint.shader = RadialGradient(
             cx - r * 0.3f,
@@ -1952,11 +1974,13 @@ class AirHockeyView(
         c.drawCircle(cx, cy, r, paint)
         paint.shader = null
 
+        // الحافة.
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = max(1.5f, r * 0.09f)
         paint.color = shade(base, 0.7f)
         c.drawCircle(cx, cy, r * 0.86f, paint)
 
+        // المركز.
         paint.style = Paint.Style.FILL
         paint.color = shade(base, 1.12f)
         c.drawCircle(cx, cy, r * 0.36f, paint)
@@ -1966,6 +1990,7 @@ class AirHockeyView(
         paint.color = shade(base, 0.72f)
         c.drawCircle(cx, cy, r * 0.36f, paint)
 
+        // اللمعة.
         paint.strokeWidth = max(2f, r * 0.1f)
         paint.color = Color.argb(120, 255, 255, 255)
 
@@ -1990,6 +2015,7 @@ class AirHockeyView(
         paint.shader = null
         paint.style = Paint.Style.FILL
 
+        // الظل.
         paint.color = Color.argb(130, 0, 0, 0)
         c.drawCircle(
             cx + r * 0.1f,
@@ -1998,6 +2024,7 @@ class AirHockeyView(
             paint
         )
 
+        // جسم المضرب.
         paint.color = Color.WHITE
         paint.shader = RadialGradient(
             cx - r * 0.25f,
@@ -2013,6 +2040,7 @@ class AirHockeyView(
         )
         c.drawCircle(cx, cy, r, paint)
 
+        // التجويف الداخلي.
         paint.shader = RadialGradient(
             cx,
             cy,
@@ -2026,6 +2054,7 @@ class AirHockeyView(
         )
         c.drawCircle(cx, cy, r * 0.8f, paint)
 
+        // قبة المقبض.
         paint.shader = RadialGradient(
             cx - r * 0.18f,
             cy - r * 0.22f,
