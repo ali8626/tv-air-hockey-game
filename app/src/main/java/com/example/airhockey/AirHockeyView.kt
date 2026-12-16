@@ -349,7 +349,7 @@ class AirHockeyView(
                 { chooseLanguage(UiLanguage.ARABIC) }
             ),
             MenuItem(
-                { "English — اللغة الإنجليزية" },
+                { "English Language" },
                 { chooseLanguage(UiLanguage.ENGLISH) }
             )
         )
