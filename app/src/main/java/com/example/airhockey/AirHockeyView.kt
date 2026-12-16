@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
@@ -37,7 +39,8 @@ enum class Screen {
     PAUSE
 }
 
-// أبعاد الواجهة المنطقية.
+// ---------- أبعاد الواجهة ----------
+
 private const val LW = 1920f
 private const val LH = 1080f
 
@@ -47,18 +50,22 @@ private const val SKIP_AFTER = 0.5f
 private const val DEAD = 0.15f
 private const val NAV = 0.6f
 
-// استهداف نحو 60 إطاراً، دون ضمان ذلك على جميع الأجهزة.
 private const val FRAME_NS = 16_666_667L
-
-// يُستخدم فقط على Android 8 وما بعده.
 private const val USE_HARDWARE_CANVAS = true
 
-// صور القطع: مساحة صغيرة تكفي للشكل والظل.
+// صور المضارب والقرص.
 private const val SPRITE_SIZE = 256
 private const val SPRITE_CENTER = 128f
 private const val SPRITE_RADIUS = 96f
 
+// صورة خلفية شريط النتيجة.
+private const val HUD_X = 160f
+private const val HUD_WIDTH = 1600
+private const val HUD_HEIGHT = 160
+
 private val GOLD = Color.rgb(255, 213, 79)
+private val CYAN = Color.rgb(0, 229, 255)
+private val RED = Color.rgb(255, 82, 112)
 
 private fun wrap(v: Int, n: Int): Int =
     ((v % n) + n) % n
@@ -132,10 +139,6 @@ private class Layout(
     val centerY = py(W / 2, H / 2)
 }
 
-/**
- * صورة واحدة لكل قطعة.
- * تغيير الحجم يتم بالتحجيم عند الرسم، لا بإعادة إنشاء التدرجات.
- */
 private class PieceCache(val mallet: Boolean) {
     var color = 0
     var bitmap: Bitmap? = null
@@ -158,27 +161,40 @@ class AirHockeyView(
     }
 
     private val logoRect = RectF()
-    private val hudRect = RectF(830f, 44f, 1090f, 140f)
     private val arcRect = RectF()
     private val pieceDest = RectF()
     private val sceneDest = RectF(0f, 0f, LW, LH)
 
-    // تخطيطات ثابتة لا تُنشأ أثناء كل إطار.
+    private val hudDest = RectF(
+        HUD_X,
+        0f,
+        HUD_X + HUD_WIDTH,
+        HUD_HEIGHT.toFloat()
+    )
+
+    // ---------- تخطيطات ثابتة ----------
+
     private val horizontalGame = Layout(260f, 180f, 1.4f, false)
     private val verticalGame = Layout(708f, 180f, 0.84f, true)
 
     private val horizontalPreview = Layout(1120f, 360f, 0.6f, false)
     private val verticalPreview = Layout(1240f, 240f, 0.6f, true)
 
-    // صورة الخلفية والطاولة معاً.
+    // ---------- الصور المحفوظة ----------
+
     private var sceneBitmap: Bitmap? = null
     private var sceneTableColor = 0
     private var sceneVertical = false
 
-    // صور المضربين والقرص.
     private val paddle1Cache = PieceCache(mallet = true)
     private val paddle2Cache = PieceCache(mallet = true)
     private val puckCache = PieceCache(mallet = false)
+
+    private var hudBitmap: Bitmap? = null
+    private var hudColor0 = 0
+    private var hudColor1 = 0
+
+    // ---------- الحالة ----------
 
     private var screen = Screen.INTRO
     private var introT = 0f
@@ -199,17 +215,52 @@ class AirHockeyView(
 
     private var secondConnected = false
 
+    // ---------- تأكيد الخروج ----------
+
+    /*
+     * لا نغيّر screen عند فتح النافذة.
+     * لذلك اختيار "لا" يرجع إلى الشاشة نفسها.
+     */
+    private var exitDialogVisible = false
+    private var exitYesSelected = false
+    private var exitRequested = false
+
+    private val exitPanel = RectF(480f, 300f, 1440f, 790f)
+    private val exitShadow = RectF(494f, 316f, 1454f, 806f)
+
+    // لا على اليسار، نعم على اليمين.
+    private val exitNoButton = RectF(580f, 565f, 920f, 670f)
+    private val exitYesButton = RectF(1000f, 565f, 1340f, 670f)
+
+    private val exitPanelGradient = LinearGradient(
+        480f,
+        300f,
+        1440f,
+        790f,
+        Color.rgb(27, 43, 68),
+        Color.rgb(9, 16, 30),
+        Shader.TileMode.CLAMP
+    )
+
+    // ---------- المدخلات ----------
+
     private val keyVec = Array(2) { FloatArray(2) }
     private val stickVec = Array(2) { FloatArray(2) }
     private val heldKeys = Array(2) { HashSet<Int>() }
 
+    /*
+     * منع الضغط المطوّل على BACK أو OK من فتح النافذة
+     * وإغلاقها مرات متتالية بسبب تكرار حدث الزر.
+     */
+    private val actionKeys = Array(2) { HashSet<Int>() }
+
     private val latchX = IntArray(2)
     private val latchY = IntArray(2)
 
-    // تُجمع داخل قفل المنطق، وتُشغّل خارجه.
     private val pendingSounds = ArrayList<Sfx>(8)
 
-    // تقليل إنشاء نصوص جديدة في كل إطار.
+    // ---------- نصوص محفوظة ----------
+
     private var clockSeconds = -1
     private var clockText = "0:00"
 
@@ -224,6 +275,8 @@ class AirHockeyView(
     private var requestedSurfaceWidth = 0
     private var requestedSurfaceHeight = 0
     private var canvasErrorLogged = false
+
+    // ---------- القوائم ----------
 
     private val mainMenu = Menu(
         listOf(
@@ -241,7 +294,7 @@ class AirHockeyView(
             ),
             MenuItem(
                 { "خروج" },
-                { post { onExit() } }
+                { showExitConfirmation() }
             )
         )
     )
@@ -397,7 +450,7 @@ class AirHockeyView(
             change
         )
 
-    // ---------- دورة الحياة ودقة الرسم ----------
+    // ---------- دورة الحياة ----------
 
     override fun onSizeChanged(
         w: Int,
@@ -409,10 +462,7 @@ class AirHockeyView(
 
         if (w <= 0 || h <= 0) return
 
-        /*
-         * إبقاء سطح الرسم بحد أقصى 1920x1080.
-         * Android يمدده لحجم الشاشة، مع الحفاظ على النسبة.
-         */
+        // سقف 1080p لتقليل الحمل على شاشات 4K.
         val factor = min(
             1f,
             min(LW / w.toFloat(), LH / h.toFloat())
@@ -427,7 +477,6 @@ class AirHockeyView(
         ) {
             requestedSurfaceWidth = renderWidth
             requestedSurfaceHeight = renderHeight
-
             holder.setFixedSize(renderWidth, renderHeight)
         }
     }
@@ -471,7 +520,7 @@ class AirHockeyView(
 
         synchronized(lock) {
             clearGraphicsCaches()
-            clearInputs()
+            clearInputs(resetActionKeys = true)
         }
 
         if (interrupted) {
@@ -483,7 +532,6 @@ class AirHockeyView(
         var soundBank: SoundBank? = null
 
         try {
-            // تجهيز الصوت خارج خيط واجهة Android.
             val audio = SoundBank(context.applicationContext)
             soundBank = audio
 
@@ -492,7 +540,6 @@ class AirHockeyView(
             while (running) {
                 val frameStart = System.nanoTime()
 
-                // إبقاء حد زمن الفيزياء كما كان.
                 val dt = min(
                     0.05f,
                     (frameStart - last) / 1_000_000_000f
@@ -505,7 +552,6 @@ class AirHockeyView(
                     update(dt)
                 }
 
-                // تشغيل الصوت خارج قفل المدخلات والرسم.
                 for (i in pendingSounds.indices) {
                     audio.play(pendingSounds[i])
                 }
@@ -532,17 +578,15 @@ class AirHockeyView(
     }
 
     private fun clearGraphicsCaches() {
-        /*
-         * إزالة المراجع بدلاً من recycle أثناء احتمال احتفاظ
-         * نظام الرسم المسرّع بمرجع داخلي للصورة.
-         */
         sceneBitmap = null
+        hudBitmap = null
+
         paddle1Cache.bitmap = null
         paddle2Cache.bitmap = null
         puckCache.bitmap = null
     }
 
-    private fun clearInputs() {
+    private fun clearInputs(resetActionKeys: Boolean = false) {
         for (i in 0..1) {
             heldKeys[i].clear()
 
@@ -556,10 +600,14 @@ class AirHockeyView(
             latchY[i] = 0
 
             engine.setInput(i, 0f, 0f)
+
+            if (resetActionKeys) {
+                actionKeys[i].clear()
+            }
         }
     }
 
-    // ---------- المدخلات ----------
+    // ---------- استقبال الأزرار ----------
 
     fun onKey(keyCode: Int, down: Boolean, player: Int) {
         synchronized(lock) {
@@ -587,10 +635,20 @@ class AirHockeyView(
                     (if (h.contains(KeyEvent.KEYCODE_DPAD_DOWN)) 1 else 0) -
                         (if (h.contains(KeyEvent.KEYCODE_DPAD_UP)) 1 else 0)
                     ).toFloat()
-            }
 
-            if (down) {
-                handleDown(keyCode)
+                // السماح بتكرار الأسهم للتنقل في القوائم.
+                if (down) {
+                    handleDown(keyCode)
+                }
+            } else {
+                if (down) {
+                    // BACK وOK وبقية أزرار الإجراءات مرة لكل ضغطة.
+                    if (actionKeys[p].add(keyCode)) {
+                        handleDown(keyCode)
+                    }
+                } else {
+                    actionKeys[p].remove(keyCode)
+                }
             }
         }
     }
@@ -655,6 +713,18 @@ class AirHockeyView(
             k == KeyEvent.KEYCODE_BUTTON_A
 
     private fun handleDown(k: Int) {
+        // النافذة تستقبل المدخلات قبل بقية الشاشات.
+        if (exitDialogVisible) {
+            exitDialogKey(k)
+            return
+        }
+
+        // BACK يفتح تأكيد الخروج من التطبيق.
+        if (isBack(k)) {
+            showExitConfirmation()
+            return
+        }
+
         when (screen) {
             Screen.INTRO -> {
                 if (introT >= SKIP_AFTER) {
@@ -663,23 +733,8 @@ class AirHockeyView(
             }
 
             Screen.MENU -> menuKey(mainMenu, k)
-
-            Screen.SETTINGS -> {
-                if (isBack(k)) {
-                    screen = Screen.MENU
-                } else {
-                    menuKey(settingsMenu, k)
-                }
-            }
-
-            Screen.PAUSE -> {
-                if (isBack(k)) {
-                    screen = Screen.GAME
-                } else {
-                    menuKey(pauseMenu, k)
-                }
-            }
-
+            Screen.SETTINGS -> menuKey(settingsMenu, k)
+            Screen.PAUSE -> menuKey(pauseMenu, k)
             Screen.GAME -> gameKey(k)
         }
     }
@@ -703,15 +758,12 @@ class AirHockeyView(
         if (engine.over) {
             if (isOk(k)) {
                 startMatch(matchMode)
-            } else if (isBack(k)) {
-                screen = Screen.MENU
             }
-
             return
         }
 
+        // الإيقاف المؤقت ما زال متاحاً بزر START أو MENU.
         if (
-            isBack(k) ||
             k == KeyEvent.KEYCODE_BUTTON_START ||
             k == KeyEvent.KEYCODE_MENU
         ) {
@@ -719,6 +771,63 @@ class AirHockeyView(
             screen = Screen.PAUSE
         }
     }
+
+    // ---------- تأكيد الخروج ----------
+
+    private fun showExitConfirmation() {
+        if (exitDialogVisible) return
+
+        exitYesSelected = false
+        exitRequested = false
+        exitDialogVisible = true
+
+        clearInputs()
+    }
+
+    private fun cancelExitConfirmation() {
+        if (exitRequested) return
+
+        exitDialogVisible = false
+        exitYesSelected = false
+
+        clearInputs()
+    }
+
+    private fun exitDialogKey(k: Int) {
+        if (exitRequested) return
+
+        when {
+            isBack(k) -> {
+                cancelExitConfirmation()
+            }
+
+            k == KeyEvent.KEYCODE_DPAD_LEFT ||
+                k == KeyEvent.KEYCODE_DPAD_UP -> {
+                exitYesSelected = false
+            }
+
+            k == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                k == KeyEvent.KEYCODE_DPAD_DOWN -> {
+                exitYesSelected = true
+            }
+
+            isOk(k) -> {
+                if (exitYesSelected) {
+                    exitRequested = true
+                    clearInputs()
+
+                    // تنفيذ إغلاق التطبيق على خيط واجهة Android.
+                    post {
+                        onExit()
+                    }
+                } else {
+                    cancelExitConfirmation()
+                }
+            }
+        }
+    }
+
+    // ---------- بدء المباراة والمنطق ----------
 
     private fun startMatch(mode: Mode) {
         matchMode = mode
@@ -743,10 +852,14 @@ class AirHockeyView(
         screen = Screen.GAME
     }
 
-    // ---------- المنطق ----------
-
     private fun update(dt: Float) {
         uiTime += dt
+
+        /*
+         * إيقاف حركة المباراة وتوقيتها أثناء تأكيد الخروج.
+         * تبقى الشاشة السابقة محفوظة كما هي.
+         */
+        if (exitDialogVisible) return
 
         if (goalBanner > 0f) {
             goalBanner = (goalBanner - dt).coerceAtLeast(0f)
@@ -809,17 +922,12 @@ class AirHockeyView(
         }
     }
 
-    // ---------- الحصول على Canvas ----------
+    // ---------- الرسم ----------
 
     private fun acquireCanvas(): Canvas? {
         if (!running || !holder.surface.isValid) return null
 
         return try {
-            /*
-             * اختيار مسار واحد للسطح:
-             * GPU على Android 8+، وبرمجي على الإصدارات الأقدم.
-             * لا نبدّل بين المسارين أثناء استخدام السطح نفسه.
-             */
             if (
                 USE_HARDWARE_CANVAS &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
@@ -831,6 +939,7 @@ class AirHockeyView(
         } catch (e: RuntimeException) {
             if (running && !canvasErrorLogged) {
                 canvasErrorLogged = true
+
                 Log.w(
                     "AirHockeyRender",
                     "تعذر الحصول على سطح الرسم",
@@ -855,7 +964,6 @@ class AirHockeyView(
     }
 
     private fun render(c: Canvas) {
-        // الرسم المسرّع يحتاج تغطية الإطار كاملاً.
         c.drawColor(Color.BLACK)
 
         val k = min(c.width / LW, c.height / LH)
@@ -889,6 +997,7 @@ class AirHockeyView(
             Screen.PAUSE -> {
                 drawGame(c)
                 dim(c, 170)
+
                 text(
                     c,
                     "متوقفة مؤقتاً",
@@ -897,8 +1006,13 @@ class AirHockeyView(
                     96f,
                     Color.WHITE
                 )
+
                 pauseMenu.draw(c, LW / 2, 470f, 100f)
             }
+        }
+
+        if (exitDialogVisible) {
+            drawExitDialog(c)
         }
 
         c.restoreToCount(save)
@@ -978,7 +1092,138 @@ class AirHockeyView(
         c.drawText(s, x, baseline, paint)
     }
 
-    // ---------- خلفية المباراة المخزنة ----------
+    // ---------- رسم نافذة الخروج ----------
+
+    private fun drawExitDialog(c: Canvas) {
+        dim(c, 190)
+
+        // ظل النافذة.
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+        paint.color = Color.argb(120, 0, 0, 0)
+        c.drawRoundRect(exitShadow, 36f, 36f, paint)
+
+        // جسم النافذة بتدرج محفوظ.
+        paint.color = Color.WHITE
+        paint.shader = exitPanelGradient
+        c.drawRoundRect(exitPanel, 36f, 36f, paint)
+        paint.shader = null
+
+        // الإطار.
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f
+        paint.color = Color.argb(150, 0, 229, 255)
+        c.drawRoundRect(exitPanel, 36f, 36f, paint)
+
+        // خط زخرفي علوي.
+        paint.style = Paint.Style.FILL
+        paint.color = GOLD
+        c.drawRoundRect(
+            890f,
+            335f,
+            1030f,
+            342f,
+            3.5f,
+            3.5f,
+            paint
+        )
+
+        textAligned(
+            c,
+            "هل تريد الخروج؟",
+            LW / 2,
+            420f,
+            68f,
+            Color.WHITE
+        )
+
+        val activeMatch =
+            (screen == Screen.GAME || screen == Screen.PAUSE) &&
+                engine.started && !engine.over
+
+        val message = if (activeMatch) {
+            "سيتم إنهاء المباراة الحالية عند الخروج"
+        } else {
+            "هل تريد إغلاق اللعبة؟"
+        }
+
+        textAligned(
+            c,
+            message,
+            LW / 2,
+            495f,
+            34f,
+            Color.rgb(195, 210, 232),
+            bold = false
+        )
+
+        drawExitButton(
+            c,
+            exitNoButton,
+            "لا",
+            selected = !exitYesSelected,
+            accent = CYAN
+        )
+
+        drawExitButton(
+            c,
+            exitYesButton,
+            "نعم",
+            selected = exitYesSelected,
+            accent = RED
+        )
+
+        textAligned(
+            c,
+            "يمين / يسار للاختيار   •   OK للتأكيد   •   BACK للرجوع",
+            LW / 2,
+            735f,
+            27f,
+            Color.rgb(165, 183, 208),
+            bold = false
+        )
+    }
+
+    private fun drawExitButton(
+        c: Canvas,
+        rect: RectF,
+        label: String,
+        selected: Boolean,
+        accent: Int
+    ) {
+        paint.shader = null
+        paint.style = Paint.Style.FILL
+
+        paint.color = if (selected) {
+            accent
+        } else {
+            Color.rgb(30, 44, 64)
+        }
+
+        c.drawRoundRect(rect, 22f, 22f, paint)
+
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = if (selected) 4f else 2f
+
+        paint.color = if (selected) {
+            Color.WHITE
+        } else {
+            Color.argb(95, 190, 210, 235)
+        }
+
+        c.drawRoundRect(rect, 22f, 22f, paint)
+
+        textAligned(
+            c,
+            label,
+            rect.centerX(),
+            rect.centerY(),
+            54f,
+            if (selected) Color.rgb(8, 15, 28) else Color.WHITE
+        )
+    }
+
+    // ---------- خلفية المباراة المحفوظة ----------
 
     private fun gameLayout(): Layout =
         if (Settings.vertical) verticalGame else horizontalGame
@@ -995,10 +1240,6 @@ class AirHockeyView(
             return cached
         }
 
-        /*
-         * الأرضية والطاولة تُرسمان هنا فقط:
-         * أول مرة، أو بعد تغيير لون اللوح أو اتجاهه.
-         */
         val bmp = Bitmap.createBitmap(
             LW.toInt(),
             LH.toInt(),
@@ -1018,10 +1259,6 @@ class AirHockeyView(
         return bmp
     }
 
-    /**
-     * توليد الأرضية مباشرة داخل صورة المشهد.
-     * لا نحتفظ بصورة أرضية كبيرة ثانية.
-     */
     private fun drawWoodFloor(c: Canvas) {
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         val rnd = Random(11)
@@ -1107,7 +1344,6 @@ class AirHockeyView(
         p.shader = null
     }
 
-    /** الأجزاء الثابتة من الطاولة فقط. */
     private fun drawBoardBase(c: Canvas, l: Layout, table: Int) {
         paint.shader = null
         paint.style = Paint.Style.FILL
@@ -1156,7 +1392,6 @@ class AirHockeyView(
         c.drawRect(l.goals[1], paint)
     }
 
-    /** وميض الهدف منفصل عن الصورة الثابتة. */
     private fun drawGoalFlash(c: Canvas, l: Layout, side: Int) {
         if (side !in 0..1) return
 
@@ -1168,6 +1403,165 @@ class AirHockeyView(
 
         paint.color = Color.rgb(255, 214, 0)
         c.drawRect(l.goals[side], paint)
+    }
+
+    // ---------- الشريط المتصل للأسماء والتوقيت ----------
+
+    /**
+     * التدرجات والزخارف تُرسم مرة واحدة في صورة صغيرة.
+     * تُعاد الصورة فقط عند تغيير لون أحد المضربين.
+     */
+    private fun getHudBackground(): Bitmap {
+        val color0 = Themes.paddles[Settings.paddle1].color
+        val color1 = Themes.paddles[Settings.paddle2].color
+
+        val cached = hudBitmap
+
+        if (
+            cached != null &&
+            hudColor0 == color0 &&
+            hudColor1 == color1
+        ) {
+            return cached
+        }
+
+        val bmp = Bitmap.createBitmap(
+            HUD_WIDTH,
+            HUD_HEIGHT,
+            Bitmap.Config.ARGB_8888
+        )
+        bmp.density = Bitmap.DENSITY_NONE
+
+        val c = Canvas(bmp)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        // الرسم بإحداثيات الشاشة المنطقية داخل الصورة الصغيرة.
+        c.translate(-HUD_X, 0f)
+
+        val panel = RectF(180f, 24f, 1740f, 140f)
+        val shadow = RectF(186f, 34f, 1746f, 150f)
+        val clockPanel = RectF(830f, 24f, 1090f, 140f)
+
+        // الظل.
+        p.color = Color.argb(115, 0, 0, 0)
+        c.drawRoundRect(shadow, 30f, 30f, p)
+
+        // خلفية متصلة لكل الشريط.
+        p.shader = LinearGradient(
+            0f,
+            panel.top,
+            0f,
+            panel.bottom,
+            Color.rgb(28, 43, 66),
+            Color.rgb(9, 17, 31),
+            Shader.TileMode.CLAMP
+        )
+        c.drawRoundRect(panel, 30f, 30f, p)
+
+        // إضاءة جانبي الشريط بلوني المضربين.
+        val clip = Path().apply {
+            addRoundRect(panel, 30f, 30f, Path.Direction.CW)
+        }
+
+        val save = c.save()
+        c.clipPath(clip)
+
+        p.shader = LinearGradient(
+            panel.left,
+            0f,
+            830f,
+            0f,
+            withAlpha(color0, 0.40f),
+            withAlpha(color0, 0f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawRect(180f, 24f, 830f, 140f, p)
+
+        p.shader = LinearGradient(
+            1090f,
+            0f,
+            panel.right,
+            0f,
+            withAlpha(color1, 0f),
+            withAlpha(color1, 0.40f),
+            Shader.TileMode.CLAMP
+        )
+        c.drawRect(1090f, 24f, 1740f, 140f, p)
+
+        c.restoreToCount(save)
+        p.shader = null
+
+        // خلفيتان صغيرتان للنقاط داخل الشريط نفسه.
+        p.color = Color.argb(85, 0, 0, 0)
+        c.drawRoundRect(
+            700f, 40f, 810f, 124f,
+            18f, 18f, p
+        )
+        c.drawRoundRect(
+            1110f, 40f, 1220f, 124f,
+            18f, 18f, p
+        )
+
+        // التوقيت في المنتصف، متصل بالخلفية.
+        p.shader = LinearGradient(
+            0f,
+            24f,
+            0f,
+            140f,
+            Color.rgb(32, 49, 75),
+            Color.rgb(12, 22, 39),
+            Shader.TileMode.CLAMP
+        )
+        c.drawRoundRect(clockPanel, 22f, 22f, p)
+        p.shader = null
+
+        // فواصل رفيعة حول التوقيت.
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = 2f
+        p.color = Color.argb(100, 190, 220, 255)
+
+        c.drawLine(830f, 46f, 830f, 118f, p)
+        c.drawLine(1090f, 46f, 1090f, 118f, p)
+
+        // إطار الشريط.
+        p.color = Color.argb(110, 205, 226, 255)
+        c.drawRoundRect(panel, 30f, 30f, p)
+
+        // خطوط زخرفية سفلية.
+        p.strokeWidth = 3f
+        p.strokeCap = Paint.Cap.ROUND
+
+        p.color = withAlpha(color0, 0.85f)
+        c.drawLine(270f, 128f, 675f, 128f, p)
+
+        p.color = withAlpha(color1, 0.85f)
+        c.drawLine(1245f, 128f, 1650f, 128f, p)
+
+        // علامتا اللون.
+        p.style = Paint.Style.FILL
+
+        p.color = withAlpha(color0, 0.22f)
+        c.drawCircle(232f, 82f, 23f, p)
+        p.color = color0
+        c.drawCircle(232f, 82f, 12f, p)
+
+        p.color = withAlpha(color1, 0.22f)
+        c.drawCircle(1688f, 82f, 23f, p)
+        p.color = color1
+        c.drawCircle(1688f, 82f, 12f, p)
+
+        // لمسة ذهبية أعلى كبسولة التوقيت.
+        p.color = GOLD
+        c.drawRoundRect(
+            920f, 25f, 1000f, 29f,
+            2f, 2f, p
+        )
+
+        hudBitmap = bmp
+        hudColor0 = color0
+        hudColor1 = color1
+
+        return bmp
     }
 
     // ---------- صور المضارب والقرص ----------
@@ -1212,11 +1606,6 @@ class AirHockeyView(
         return bmp
     }
 
-    /**
-     * أثناء الحركة نرسم صورة فقط.
-     * لا إنشاء لتدرجات أو مصفوفات أو صور جديدة هنا
-     * ما دام لون القطعة لم يتغير.
-     */
     private fun drawPiece(
         c: Canvas,
         cache: PieceCache,
@@ -1240,7 +1629,6 @@ class AirHockeyView(
         c.drawBitmap(bmp, null, pieceDest, bitmapPaint)
     }
 
-    /** يُستدعى عند بناء صورة القرص، وليس في كل إطار. */
     private fun paintPuck(
         c: Canvas,
         cx: Float,
@@ -1305,7 +1693,6 @@ class AirHockeyView(
         paint.style = Paint.Style.FILL
     }
 
-    /** يُستدعى عند بناء صورة المضرب، وليس في كل إطار. */
     private fun paintMallet(
         c: Canvas,
         cx: Float,
@@ -1676,7 +2063,7 @@ class AirHockeyView(
 
             text(
                 c,
-                "اضغط أي زر للمتابعة",
+                "اضغط OK للمتابعة",
                 LW / 2,
                 980f,
                 34f,
@@ -1686,20 +2073,18 @@ class AirHockeyView(
         }
     }
 
-    // ---------- رسم المباراة ----------
+    // ---------- المباراة ----------
 
     private fun drawGame(c: Canvas) {
         val e = engine
         val l = gameLayout()
 
-        // رسم الأرضية والطاولة بأمر رسم صورة واحد.
         c.drawBitmap(getGameScene(l), null, sceneDest, bitmapPaint)
 
         if (e.goalFlash > 0f) {
             drawGoalFlash(c, l, e.flashSide)
         }
 
-        // لا إنشاء لقائمة أجسام في كل إطار.
         val p0 = e.paddles[0]
         val p1 = e.paddles[1]
         val puck = e.puck
@@ -1820,17 +2205,15 @@ class AirHockeyView(
 
     private fun drawHud(c: Canvas) {
         val e = engine
-        val cy = 92f
+        val cy = 82f
 
-        paint.shader = null
-        paint.style = Paint.Style.FILL
-        paint.color = Color.argb(150, 16, 24, 44)
-        c.drawRoundRect(hudRect, 22f, 22f, paint)
-
-        paint.style = Paint.Style.STROKE
-        paint.strokeWidth = 2.5f
-        paint.color = Color.argb(95, 0, 229, 255)
-        c.drawRoundRect(hudRect, 22f, 22f, paint)
+        // صورة واحدة لخلفية الأسماء والنقاط والتوقيت.
+        c.drawBitmap(
+            getHudBackground(),
+            null,
+            hudDest,
+            bitmapPaint
+        )
 
         if (e.overtime) {
             textAligned(
@@ -1838,7 +2221,7 @@ class AirHockeyView(
                 "الوقت الإضافي",
                 LW / 2,
                 cy,
-                38f,
+                36f,
                 GOLD
             )
         } else {
@@ -1855,7 +2238,7 @@ class AirHockeyView(
                 clockText,
                 LW / 2,
                 cy,
-                72f,
+                70f,
                 Color.WHITE
             )
         }
@@ -1870,44 +2253,44 @@ class AirHockeyView(
             score1Text = score1Value.toString()
         }
 
-        val nameColor = Color.argb(235, 255, 255, 255)
+        // اسم اللاعب الأول.
+        textAligned(
+            c,
+            sideName(0),
+            475f,
+            cy,
+            46f,
+            Color.WHITE
+        )
 
+        // نتيجته بجانب التوقيت.
         textAligned(
             c,
             score0Text,
             755f,
             cy,
-            86f,
-            Themes.paddles[Settings.paddle1].color
+            76f,
+            Color.WHITE
         )
 
-        textAligned(
-            c,
-            sideName(0),
-            680f,
-            cy,
-            44f,
-            nameColor,
-            Paint.Align.RIGHT
-        )
-
+        // نتيجة اللاعب الثاني.
         textAligned(
             c,
             score1Text,
             1165f,
             cy,
-            86f,
-            Themes.paddles[Settings.paddle2].color
+            76f,
+            Color.WHITE
         )
 
+        // اسمه داخل الطرف الآخر من الشريط.
         textAligned(
             c,
             sideName(1),
-            1240f,
+            1445f,
             cy,
             44f,
-            nameColor,
-            Paint.Align.LEFT
+            Color.WHITE
         )
     }
 
@@ -1957,6 +2340,7 @@ class AirHockeyView(
         dim(c, 150)
 
         val e = engine
+
         val title = if (e.winner < 0) {
             "تعادل"
         } else {
@@ -1985,7 +2369,7 @@ class AirHockeyView(
 
         text(
             c,
-            "OK: مباراة جديدة   •   BACK: القائمة الرئيسية",
+            "OK: مباراة جديدة   •   BACK: خروج",
             LW / 2,
             740f,
             38f,
@@ -1997,8 +2381,8 @@ class AirHockeyView(
 
 /**
  * الأصوات تُولّد مرة عند إنشاء SoundBank.
- * الهدف: صوت شباك فقط، دون نطق Goal.
- * الفوز: الهتاف والتعليق كما في النسخة السابقة.
+ * الهدف: صوت شباك دون نطق Goal.
+ * الفوز: الهتاف والتعليق.
  */
 private class SoundBank(ctx: Context) {
 
@@ -2049,9 +2433,7 @@ private class SoundBank(ctx: Context) {
 
         when (s) {
             Sfx.START -> playTrack(startWhistle)
-
             Sfx.END -> playTrack(endWhistle)
-
             Sfx.GOAL -> playTrack(netShake)
 
             Sfx.WIN -> {
@@ -2140,7 +2522,6 @@ private class SoundBank(ctx: Context) {
 
             audio = t
 
-            // STATE_NO_STATIC_DATA طبيعية قبل كتابة البيانات.
             if (t.state == AudioTrack.STATE_UNINITIALIZED) {
                 Log.w(
                     "AirHockeySound",
@@ -2183,7 +2564,6 @@ private class SoundBank(ctx: Context) {
         }
     }
 
-    /** ضربة مكتومة تتبعها خشخشة تحاكي اهتزاز الشباك. */
     private fun netShakeSound(sec: Float): FloatArray {
         val samples = (sec * rate).toInt()
         val random = Random(73)
