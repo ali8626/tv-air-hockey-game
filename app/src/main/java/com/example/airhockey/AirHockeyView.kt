@@ -8,7 +8,7 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
-import android.graphics.RectF"English Language"
+import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.media.AudioFormat
@@ -59,12 +59,12 @@ private const val NAV = 0.6f
 private const val FRAME_NS = 16_666_667L
 private const val USE_HARDWARE_CANVAS = true
 
-// صور المضارب والقرص.
+// الصور الصغيرة المحفوظة للقطع.
 private const val SPRITE_SIZE = 256
 private const val SPRITE_CENTER = 128f
 private const val SPRITE_RADIUS = 96f
 
-// خلفية شريط النتيجة.
+// صورة خلفية شريط النتيجة.
 private const val HUD_X = 160f
 private const val HUD_WIDTH = 1600
 private const val HUD_HEIGHT = 160
@@ -73,10 +73,6 @@ private val GOLD = Color.rgb(255, 213, 79)
 private val CYAN = Color.rgb(0, 229, 255)
 private val RED = Color.rgb(255, 82, 112)
 
-/*
- * أسماء الألوان الشائعة.
- * اللون غير الموجود في القاموس يُعرض برمزه بدلاً من تخمين اسمه.
- */
 private val EN_COLOR_NAMES = mapOf(
     "أبيض" to "White",
     "ابيض" to "White",
@@ -138,7 +134,10 @@ private fun withAlpha(c: Int, a: Float): Int =
         Color.blue(c)
     )
 
-/** تحويل إحداثيات اللوح إلى إحداثيات الشاشة. */
+/**
+ * تحويل إحداثيات اللوح إلى إحداثيات الشاشة.
+ * المستطيلات ثابتة ولا تُنشأ في كل إطار.
+ */
 private class Layout(
     val left: Float,
     val top: Float,
@@ -202,10 +201,6 @@ class AirHockeyView(
 
     // ---------- اللغة ----------
 
-    /*
-     * حفظ اللغة مستقل عن Settings.kt،
-     * لذلك لا يحتاج هذا التحديث إلى تعديل ملف الإعدادات.
-     */
     private val languagePreferences =
         context.applicationContext.getSharedPreferences(
             "air_hockey_language",
@@ -315,7 +310,6 @@ class AirHockeyView(
     private val stickVec = Array(2) { FloatArray(2) }
     private val heldKeys = Array(2) { HashSet<Int>() }
 
-    // منع تكرار إجراءات BACK وOK عند الضغط المطوّل.
     private val actionKeys = Array(2) { HashSet<Int>() }
 
     private val latchX = IntArray(2)
@@ -343,17 +337,17 @@ class AirHockeyView(
     // ---------- قائمة اللغة ----------
 
     private val languageMenu = Menu(
-    listOf(
-        MenuItem(
-            { "اللغة العربية" },
-            { chooseLanguage(UiLanguage.ARABIC) }
-        ),
-        MenuItem(
-            { "English Language" },
-            { chooseLanguage(UiLanguage.ENGLISH) }
+        listOf(
+            MenuItem(
+                { "اللغة العربية" },
+                { chooseLanguage(UiLanguage.ARABIC) }
+            ),
+            MenuItem(
+                { "English Language" },
+                { chooseLanguage(UiLanguage.ENGLISH) }
+            )
         )
     )
-)
 
     // ---------- القائمة الرئيسية ----------
 
@@ -368,22 +362,18 @@ class AirHockeyView(
                 },
                 { startMatch(Mode.VS_AI) }
             ),
-
             MenuItem(
                 { tr("اللعب مع الأصدقاء", "Play with friends") },
                 { startMatch(Mode.VS_FRIEND) }
             ),
-
             MenuItem(
                 { tr("الإعدادات", "Settings") },
                 { screen = Screen.SETTINGS }
             ),
-
             MenuItem(
                 { "اللغة / Language" },
                 { openLanguageSelection(Screen.MENU) }
             ),
-
             MenuItem(
                 { tr("خروج", "Exit") },
                 { showExitConfirmation() }
@@ -584,7 +574,7 @@ class AirHockeyView(
         holder.addCallback(this)
     }
 
-    // ---------- ترجمة النصوص ----------
+    // ---------- اللغة وترجمة النصوص ----------
 
     private fun tr(arabic: String, english: String): String =
         if (language == UiLanguage.ARABIC) arabic else english
@@ -669,7 +659,6 @@ class AirHockeyView(
             return Themes.endNames[Settings.endRule]
         }
 
-        // يتوافق مع endWithDraw في Engine.
         return if (Settings.endRule == 1) {
             "Draw"
         } else {
@@ -721,6 +710,7 @@ class AirHockeyView(
 
         if (w <= 0 || h <= 0) return
 
+        // تحديد سطح الرسم بحد أقصى 1080p.
         val factor = min(
             1f,
             min(LW / w.toFloat(), LH / h.toFloat())
@@ -915,7 +905,7 @@ class AirHockeyView(
                 }
             }
 
-            // إصلاح استنتاج نوع آخر تعبير داخل synchronized.
+            // يمنع خطأ if المستخدم كتعبير.
             Unit
         }
     }
@@ -1090,7 +1080,7 @@ class AirHockeyView(
         screen = Screen.MENU
     }
 
-    // ---------- تأكيد الخروج ----------
+    // ---------- تأكيد الخروج من القائمة الرئيسية فقط ----------
 
     private fun showExitConfirmation() {
         if (screen != Screen.MENU || exitDialogVisible) return
@@ -1182,10 +1172,7 @@ class AirHockeyView(
 
         when (screen) {
             Screen.INTRO -> {
-                /*
-                 * تنتهي حركة المقدمة، لكن نبقى في الشاشة
-                 * حتى يضغط المستخدم OK للمتابعة إلى اللغة.
-                 */
+                // انتظار OK بعد انتهاء حركة المقدمة.
                 introT = min(INTRO_TIME, introT + dt)
             }
 
@@ -1429,14 +1416,7 @@ class AirHockeyView(
     private fun drawLanguageSelection(c: Canvas) {
         drawBackground(c)
 
-        text(
-            c,
-            "اختر اللغة",
-            LW / 2,
-            300f,
-            78f,
-            Color.WHITE
-        )
+        text(c, "اختر اللغة", LW / 2, 300f, 78f, Color.WHITE)
 
         text(
             c,
@@ -1740,21 +1720,10 @@ class AirHockeyView(
             paint
         )
 
-        c.drawCircle(
-            l.centerX,
-            l.centerY,
-            110f * l.s,
-            paint
-        )
+        c.drawCircle(l.centerX, l.centerY, 110f * l.s, paint)
 
         paint.style = Paint.Style.FILL
-
-        c.drawCircle(
-            l.centerX,
-            l.centerY,
-            7f * l.s,
-            paint
-        )
+        c.drawCircle(l.centerX, l.centerY, 7f * l.s, paint)
 
         paint.color = Color.rgb(15, 15, 20)
         c.drawRect(l.goals[0], paint)
@@ -1899,11 +1868,13 @@ class AirHockeyView(
 
         p.color = withAlpha(color0, 0.22f)
         c.drawCircle(232f, 82f, 23f, p)
+
         p.color = color0
         c.drawCircle(232f, 82f, 12f, p)
 
         p.color = withAlpha(color1, 0.22f)
         c.drawCircle(1688f, 82f, 23f, p)
+
         p.color = color1
         c.drawCircle(1688f, 82f, 12f, p)
 
@@ -2418,6 +2389,7 @@ class AirHockeyView(
 
         if (introT >= SKIP_AFTER) {
             val blink = 0.75f + 0.25f * sin(uiTime * 4f)
+
             val color = Color.argb(
                 (blink * 230).toInt(),
                 255,
@@ -2425,7 +2397,6 @@ class AirHockeyView(
                 255
             )
 
-            // اللغتان ظاهرتان قبل الاختيار.
             text(
                 c,
                 "اضغط OK للمتابعة",
@@ -2694,8 +2665,11 @@ class AirHockeyView(
 
         drawBoardBase(c, l, Themes.tables[Settings.table].color)
 
-        val paddleRadius = Themes.paddleRadii[Settings.paddleSize] * l.s
-        val puckRadius = Themes.puckRadii[Settings.puckSize] * l.s
+        val paddleRadius =
+            Themes.paddleRadii[Settings.paddleSize] * l.s
+
+        val puckRadius =
+            Themes.puckRadii[Settings.puckSize] * l.s
 
         drawPiece(
             c,
@@ -2772,8 +2746,8 @@ class AirHockeyView(
 }
 
 /**
- * الأصوات تُولّد مرة عند إنشاء SoundBank.
- * الهدف: صوت شباك دون نطق Goal.
+ * تُولّد الأصوات مرة عند إنشاء SoundBank.
+ * الهدف: مؤثر شباك دون نطق Goal.
  * الفوز: الهتاف والتعليق كما في النسخة السابقة.
  */
 private class SoundBank(ctx: Context) {
