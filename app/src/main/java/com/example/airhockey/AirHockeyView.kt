@@ -310,6 +310,7 @@ class AirHockeyView(
     private val stickVec = Array(2) { FloatArray(2) }
     private val heldKeys = Array(2) { HashSet<Int>() }
 
+    // منع تكرار إجراءات BACK وOK أثناء الضغط المطوّل.
     private val actionKeys = Array(2) { HashSet<Int>() }
 
     private val latchX = IntArray(2)
@@ -905,7 +906,7 @@ class AirHockeyView(
                 }
             }
 
-            // يمنع خطأ if المستخدم كتعبير.
+            // يمنع خطأ if المستخدم كتعبير داخل synchronized.
             Unit
         }
     }
@@ -1416,40 +1417,8 @@ class AirHockeyView(
     private fun drawLanguageSelection(c: Canvas) {
         drawBackground(c)
 
-        text(c, "اختر اللغة", LW / 2, 300f, 78f, Color.WHITE)
-
-        text(
-            c,
-            "Choose your language",
-            LW / 2,
-            375f,
-            46f,
-            Color.rgb(190, 215, 240),
-            false
-        )
-
-        // العربية أولاً، والإنجليزية أسفلها.
+        // الخيارات فقط، بدون عناوين أو تعليمات أعلى وأسفل الشاشة.
         languageMenu.draw(c, LW / 2, 540f, 125f)
-
-        text(
-            c,
-            "استخدم الأعلى والأسفل للاختيار ثم اضغط OK",
-            LW / 2,
-            870f,
-            34f,
-            Color.rgb(175, 195, 220),
-            false
-        )
-
-        text(
-            c,
-            "Use UP / DOWN to select, then press OK",
-            LW / 2,
-            925f,
-            32f,
-            Color.rgb(175, 195, 220),
-            false
-        )
     }
 
     // ---------- نافذة الخروج ----------
@@ -1518,18 +1487,7 @@ class AirHockeyView(
             accent = RED
         )
 
-        textAligned(
-            c,
-            tr(
-                "يمين / يسار للاختيار   •   OK للتأكيد   •   BACK للرجوع",
-                "Left / Right: Select   •   OK: Confirm   •   BACK: Cancel"
-            ),
-            LW / 2,
-            735f,
-            27f,
-            Color.rgb(165, 183, 208),
-            bold = false
-        )
+        // لا توجد تعليمات أزرار أسفل نافذة الخروج.
     }
 
     private fun drawExitButton(
@@ -1827,6 +1785,7 @@ class AirHockeyView(
             700f, 40f, 810f, 124f,
             18f, 18f, p
         )
+
         c.drawRoundRect(
             1110f, 40f, 1220f, 124f,
             18f, 18f, p
